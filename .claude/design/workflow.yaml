@@ -1,0 +1,55 @@
+# Signs in to the hermes dashboard and opens the page with the subscription
+# login banner. The workflow runs once per viewport; from the second run on
+# the session is there (reuseStorageState), so every login step is
+# conditional.
+version: 1
+name: hermes-subscription-banner
+description: sign in to the hermes dashboard and show the banner of the model subscriptions
+
+defaults:
+  timeout: 30000
+
+steps:
+  - action: waitForSelector
+    label: login form present
+    optional: true
+    timeout: 15000
+    target: { css: 'input[name="username"]' }
+    state: visible
+
+  - action: fill
+    label: user name
+    when:
+      visible: { css: 'input[name="username"]' }
+    target: { css: 'input[name="username"]' }
+    value: { env: SCAN_USERNAME }
+
+  - action: fill
+    label: password
+    when:
+      visible: { css: 'input[name="password"]' }
+    target: { css: 'input[name="password"]' }
+    value: { env: SCAN_PASSWORD }
+
+  - action: click
+    label: sign in
+    when:
+      visible: { role: button, name: Sign in }
+    target: { role: button, name: Sign in }
+
+  - action: waitForLoadState
+    state: networkidle
+
+  # back to the entry url, the start page at the root or below the base path
+  - action: goto
+    label: open the dashboard
+    url: "./"
+
+  - action: waitForLoadState
+    state: networkidle
+
+  - action: expectVisible
+    label: the banner of the model subscriptions
+    target: { role: link, name: Sign in to the model subscriptions }
+
+  - action: ready
