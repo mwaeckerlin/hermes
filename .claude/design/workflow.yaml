@@ -50,6 +50,6 @@ steps:
 
   - action: expectVisible
     label: the banner of the model subscriptions
-    target: { role: link, name: Sign in to the model subscriptions }
+    target: { role: link, name: Sign in }
 
   - action: ready
