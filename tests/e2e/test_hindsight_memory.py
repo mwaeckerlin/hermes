@@ -255,7 +255,7 @@ def test_shared_bank_is_an_mcp_server_of_hermes(tmp_path, monkeypatch):
                HERMES_DEFAULT_MODEL="test/model")
     render(CONFIG, home / "config.yaml", env)
     monkeypatch.setenv("HERMES_HOME", str(home))
-    from tools.mcp_tool_config import _load_mcp_config
+    from tools.mcp.config import _load_mcp_config
     servers = _load_mcp_config()
 
     assert servers["hindsight-shared"]["url"] == url

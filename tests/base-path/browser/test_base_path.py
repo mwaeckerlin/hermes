@@ -28,7 +28,10 @@ def test_login_redirect_stays_below_the_base_path():
 def test_login_page_posts_below_the_base_path():
     page = requests.get(APP + "login", timeout=10).text
     assert f'<main data-prefix="{PREFIX}">' in page
-    assert f"url('{PREFIX}/fonts/" in page
+    # the form posts to prefix + '/auth/password-login'; the page names no
+    # font of its own server outside the prefix
+    assert "fetch(prefix + '/auth/password-login'" in page
+    assert "url('/fonts/" not in page
 
 
 def test_a_prefix_header_of_the_client_does_not_reach_the_dashboard():

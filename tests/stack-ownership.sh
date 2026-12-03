@@ -317,6 +317,10 @@ shopt -u nullglob
 _scan_clean no_option_is_glued_to_its_value -n -E -e '^[^#]*--[a-z][a-z-]*"[$]' "${SCRIPTS[@]}"
 _scan_clean no_test_stack_names_a_product_tag -r -n -E '(image:|FROM|--from=|IMAGE=|:-)[[:space:]]*"?mwaeckerlin/hermes:(gateway|dashboard|sandbox)([^-[:alnum:]]|$)' \
     "${ROOT}/test" "${ROOT}/tests"
+# a volume of a stack comes from its compose file, with the owner labels:
+# `compose run -v <project>_<volume>:…` creates a missing one without them,
+# and the stack is kept as foreign
+_scan_clean no_runner_creates_a_volume_with_run_v -n -E -e '^[^#]*[[:space:]]run[[:space:]][^#]*-v[[:space:]]+"?\$\{?COMPOSE_PROJECT_NAME' "${SCRIPTS[@]}"
 # control: a scan that cannot read its input is no clean result
 CONTROL=$(PASS=0 FAIL=0 FAILED_NAMES=(); _scan_clean control -n -E -e 'x' "${WORK}/no-such-file"; echo "result ${FAIL}")
 if [[ "${CONTROL}" == *"the scan ended with 2"* && "${CONTROL}" == *"result 1"* ]]; then

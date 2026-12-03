@@ -1,3 +1,8 @@
+- 2026-12-03 **1.0.13**
+    - The Hindsight test reads the MCP configuration through `tools.mcp.config`, where the current Hermes image keeps `_load_mcp_config`.
+    - The base path test checks that the login form posts below the prefix and that the page names no font of its own server outside it; the current login page loads its fonts from Google Fonts. The banner design test sets the viewport on the page it opens.
+    - The isolation test writes its probe skill through the service `isolation-probe-skill`, so compose creates the gateway's data volume with the owner labels of the stack; `run -v` created it without them, and every later test of the stack refused to remove it.
+
 - 2026-12-03 **1.0.12**
     - `BIND_ADDRESS` selects the host address on which dashboard port 9119 is published. `127.0.0.1` limits it to the local machine. Without the setting, the port remains published on every IPv4 and IPv6 host address.
     - The README identifies the gateway and dashboard base image and explains the workflow's hourly rebuild check.

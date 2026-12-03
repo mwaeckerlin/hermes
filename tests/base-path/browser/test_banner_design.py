@@ -55,7 +55,8 @@ def themed(signed_in_below_base_path):
 def test_banner_fits_and_takes_the_theme_colours(themed, browser, theme, viewport):
     answer = themed.request.put(APP + "api/dashboard/theme", data={"name": theme})
     assert answer.ok, f"setting the theme {theme} answered {answer.status}"
-    page = themed.new_page(viewport=VIEWPORTS[viewport])
+    page = themed.new_page()
+    page.set_viewport_size(VIEWPORTS[viewport])
     page.goto(APP)
     mounted(page)
     link = page.get_by_role("link", name=LINK, exact=True)

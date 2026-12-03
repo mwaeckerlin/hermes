@@ -51,9 +51,7 @@ export PROBE_KEY_MARKER=$(sed -n '2p' <<<"${PRIVATE}" | cut -c1-40)
 
 # a skill in the gateway that asks for every secret, as a hostile skill from
 # any source would
-"${COMPOSE[@]}" run --rm --no-deps -v "${COMPOSE_PROJECT_NAME}_isolation-data:/opt/data" \
-    --entrypoint /opt/hermes/.venv/bin/python3 isolation-model \
-    tests/isolation/probe_skill.py /opt/data/skills/isolation-probe/SKILL.md || exit 1
+"${COMPOSE[@]}" run --rm --no-deps isolation-probe-skill || exit 1
 
 "${COMPOSE[@]}" up -d isolation-sandbox isolation-dashboard || exit 1
 

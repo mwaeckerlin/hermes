@@ -250,6 +250,17 @@ services:
     networks:
       - isolation-model
 
+  # writes the hostile skill into the gateway's data volume; compose creates
+  # that volume with the owner labels of the stack, which `run -v` would not
+  isolation-probe-skill:
+    labels: *labels
+    image: ${HERMES_TEST_IMAGE:?run the stack through the runners of tests/}
+    entrypoint: ["/opt/hermes/.venv/bin/python3", "tests/isolation/probe_skill.py"]
+    command: ["/opt/data/skills/isolation-probe/SKILL.md"]
+    volumes:
+      - isolation-data:/opt/data
+    network_mode: none
+
   isolation-sandbox:
     labels: *labels
     image: ${HERMES_SANDBOX_IMAGE:?run the stack through the runners of tests/}
