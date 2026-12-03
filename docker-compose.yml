@@ -30,6 +30,28 @@ services:
       LITELLM_BASE_URL:
       LITELLM_API_KEY:
       LITELLM_DEFAULT_MODEL:
+      # where the operator signs in to the model subscriptions of LiteLLM, e.g.
+      # https://litellm.example.org/mysubs; posted into a conversation whose
+      # model with the prefix below (default mysubs/) fails; empty: never
+      LITELLM_SUBSCRIPTION_LOGIN_URL:
+      HERMES_SUBSCRIPTION_MODEL_PREFIX:
+      # ── Alert webhook on port 8644, network grafana-gateway ────────────────
+      # HERMES_WEBHOOK_DELIVER names the chat platform the alerts go to
+      # (telegram, discord, slack, …), the chat id the chat on it (empty: its
+      # home channel); the secret comes as Docker secret webhook_secret or as
+      # WEBHOOK_SECRET; empty HERMES_WEBHOOK_DELIVER: no webhook
+      HERMES_WEBHOOK_DELIVER:
+      HERMES_WEBHOOK_CHAT_ID:
+      HERMES_WEBHOOK_ROUTE:
+      HERMES_WEBHOOK_PROMPT:
+      WEBHOOK_SECRET:
+      # the API server (port 8642), which the dashboard asks for the state of
+      # the gateway, listens on the address of the alias the gateway carries
+      # on dashboard-gateway alone, out of reach of grafana-gateway and of the
+      # sandbox; empty: on the loopback address. API_SERVER_HOST names the
+      # address itself instead
+      HERMES_API_SERVER_ALIAS: hermes-gateway-api
+      API_SERVER_HOST:
       # ── Messaging channels (leave empty to disable) ─────────────────────────
       # Telegram: set TELEGRAM_BOT_TOKEN to enable. Get token from @BotFather.
       TELEGRAM_BOT_TOKEN:
@@ -124,6 +146,8 @@ services:
       HERMES_PROVIDER_ROUTING_YAML:
       HERMES_DELEGATION_YAML:
       HERMES_MCP_SERVERS_YAML:
+      HERMES_PLATFORMS_YAML:
+      HERMES_PLUGINS_YAML:
       HERMES_DISPLAY_YAML:
       # ── Individual config.yaml setting overrides ────────────────────────────
       HERMES_MODEL_PROVIDER:
@@ -213,8 +237,12 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
     networks:
-      - gateway-sandbox
-      - dashboard-gateway
+      gateway-sandbox:
+      dashboard-gateway:
+        # the name of HERMES_API_SERVER_ALIAS, on this network alone
+        aliases:
+          - hermes-gateway-api
+      grafana-gateway:
 
   hermes-dashboard:
     image: mwaeckerlin/hermes:dashboard
@@ -242,10 +270,15 @@ services:
       # path below which the dashboard serves, e.g. /hermes behind a proxy that
       # forwards the path unchanged; empty: at the root
       HERMES_BASE_PATH:
+      # a banner with the link where the operator signs in to the model
+      # subscriptions of LiteLLM, e.g. https://litellm.example.org/mysubs;
+      # empty: no banner
+      LITELLM_SUBSCRIPTION_LOGIN_URL:
     volumes:
       - hermes-data:/opt/data
     ports:
-      - "9119:9119"
+      # every address of the host, IPv4 and IPv6, unless BIND_ADDRESS names one
+      - "${BIND_ADDRESS:+${BIND_ADDRESS:-}:}9119:9119"
     # no init: the image's own s6 init has to be PID 1
     security_opt:
       - no-new-privileges:true
@@ -262,6 +295,10 @@ services:
       HERMES_SANDBOX_SSH_PUBLIC_KEY:
       DOCKER_HOST: tcp://hermes-dind:2375
       MCP_GITHUB_URL: http://mcp-github:4000
+      # the MCP servers of Gitea and GitLab, each holding its token, such as
+      # http://mcp-gitea:4000; empty: the agent gets none
+      MCP_GITEA_URL:
+      MCP_GITLAB_URL:
       # the central OpenCode server development tasks are delegated to,
       # e.g. http://opencode-sandbox:4096; empty: no delegation
       HERMES_OPENCODE_URL:
@@ -356,6 +393,13 @@ networks:
   sandbox-dind:
   sandbox-mcp-github:
   sandbox-opencode-gateway:
+  # the alert sender (Grafana) of another stack joins this network alone and
+  # reaches http://hermes-gateway:8644/webhooks/<route>; port 8644 is not
+  # published, and the gateway on it holds every secret of the stack
+  grafana-gateway:
+    # For production Docker Swarm deployments, enable overlay encryption:
+    # driver_opts:
+    #   encrypted: "true"
 
 volumes:
   hermes-data:

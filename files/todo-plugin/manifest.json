@@ -1,7 +1,7 @@
 {
   "name": "todo",
   "label": "TODO",
-  "description": "Local TODO list for simple agent task tracking",
+  "description": "Track the agent's tasks in a local TODO list",
   "icon": "ListTodo",
   "version": "1.0.0",
   "tab": {

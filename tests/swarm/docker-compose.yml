@@ -1,0 +1,45 @@
+# Swarm stack of tests/run-swarm.sh: a Docker daemon of its own, in which the
+# script starts a single node Swarm with the gateway image of this checkout
+# (HERMES_GATEWAY_IMAGE of tests/stack.sh) that it hands over from the daemon
+# of the host. A Swarm resolves the alias of a service to the virtual address
+# of the service (endpoint_mode vip), which no container holds, or to the
+# addresses of its tasks (dnsrr), and HERMES_API_SERVER_ALIAS has to work in both.
+#
+# The daemon serves this test alone, holds no secret and publishes no port.
+# tests/stack.sh names the project after the checkout, and its service, volume
+# and network carry the owner label of the checkout and the run of the machine
+# queue. Run it with `bash tests/run-swarm.sh` once the runtime below exists.
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  hermes.e2e-owner: ${E2E_OWNER:?run the stack through tests/run-swarm.sh}
+
+services:
+  dind:
+    labels: *labels
+    image: docker:dind
+    # a Swarm with an overlay network needs network namespaces, VXLAN and
+    # iptables of its own: the isolating runtime Sysbox carries that without
+    # rights of the host. This host has no Sysbox, measured on 2026-11-03:
+    # `docker run --rm --runtime=sysbox-runc alpine:latest …` answered
+    # «unknown or invalid runtime name: sysbox-runc»; so `npm test` does not
+    # run this test until Marc has decided between Sysbox on the host and
+    # `privileged: true` in place of this line
+    runtime: sysbox-runc
+    environment:
+      # the daemon answers on its socket inside the container alone, without TLS
+      DOCKER_TLS_CERTDIR: ""
+    healthcheck:
+      test: ["CMD", "docker", "info"]
+      interval: 2s
+      timeout: 10s
+      retries: 60
+    volumes:
+      - docker:/var/lib/docker
+
+networks:
+  default:
+    labels: *labels
+
+volumes:
+  docker:
+    labels: *labels

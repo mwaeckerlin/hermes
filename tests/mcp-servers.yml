@@ -1,0 +1,142 @@
+# Stack of tests/mcp-servers.sh: the real sandbox with its entrypoint twice,
+# once with the MCP servers of GitHub and Gitea set and the one of GitLab
+# empty, once the other way round; the real mwaeckerlin/mcp-github without a
+# token, the real mwaeckerlin/mcp-gitea in front of a real Gitea, holding the
+# token of its user `agent` as the file of a Docker secret, and
+# tests/mcp-stub with the interface of mcp-github in the place of the MCP
+# server of GitLab, holding a GitLab token of the run as the Docker secret
+# gitlab_token. gitea-setup creates the user and its token and writes it
+# into the volume gitea-token. Every network is internal.
+# tests/stack.sh names the compose project and the owner label of the stack;
+# the machine queue attributes the containers to the run that started them, and
+# a runner removes only a stack whose containers carry its owner
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  hermes.e2e-owner: ${E2E_OWNER:?run the stack through the runners of tests/}
+
+services:
+  gitea:
+    labels: *labels
+    image: gitea/gitea:latest-rootless
+    user: "1000:1000"
+    environment:
+      GITEA_APP_INI: /var/lib/gitea/custom/conf/app.ini
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__server__ROOT_URL: http://gitea:3000/
+      GITEA__server__DISABLE_SSH: "true"
+      GITEA__server__START_SSH_SERVER: "false"
+      GITEA__service__DISABLE_REGISTRATION: "true"
+    volumes:
+      - gitea-data:/var/lib/gitea
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/healthz"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+    networks:
+      - mcp-gitea-gitea
+
+  gitea-setup:
+    labels: *labels
+    image: gitea/gitea:latest-rootless
+    user: "1000:1000"
+    network_mode: none
+    environment:
+      GITEA_APP_INI: /var/lib/gitea/custom/conf/app.ini
+    volumes:
+      - gitea-data:/var/lib/gitea
+      - gitea-token:/etc/gitea
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        gitea admin user create --username agent --password e2e-password-of-the-hermes-test-stack --email agent@example.com --must-change-password=false
+        gitea admin user generate-access-token --username agent --token-name mcp-gitea --scopes write:user,write:repository --raw > /etc/gitea/gitea_token
+        chmod 444 /etc/gitea/gitea_token
+    depends_on:
+      gitea:
+        condition: service_healthy
+
+  mcp-github:
+    labels: *labels
+    image: mwaeckerlin/mcp-github
+    networks:
+      - mcp
+
+  mcp-gitea:
+    labels: *labels
+    image: mwaeckerlin/mcp-gitea
+    environment:
+      GITEA_URL: http://gitea:3000
+      GITEA_TOKEN_FILE: /run/secrets/gitea_token
+      MCP_GITEA_PORT: ${MCP_GITEA_TEST_PORT:-4000}
+    volumes:
+      - gitea-token:/run/secrets:ro
+    depends_on:
+      gitea-setup:
+        condition: service_completed_successfully
+    networks:
+      - mcp
+      - mcp-gitea-gitea
+
+  mcp-gitlab:
+    labels: *labels
+    build: mcp-stub
+    image: hermes-mcp-stub:${E2E_OWNER:?run the stack through tests/mcp-servers.sh}
+    environment:
+      MCP_STUB_NAME: mcp-gitlab
+      # the first tool of GitLab's MCP server
+      # (docs.gitlab.com/user/model_context_protocol/mcp_server_tools/)
+      MCP_STUB_TOOL: get_mcp_server_version
+      MCP_STUB_PORT: ${MCP_GITLAB_TEST_PORT:-4000}
+      # where mwaeckerlin/mcp-gitlab reads its GitLab token; the stub holds it unread
+      GITLAB_TOKEN_FILE: /run/secrets/gitlab_token
+    secrets:
+      - gitlab_token
+    networks:
+      - mcp
+
+  sandbox-github-gitea:
+    labels: *labels
+    image: ${HERMES_SANDBOX_IMAGE:?run the stack through the runners of tests/}
+    environment:
+      # the key tests/mcp-servers.sh creates for its run
+      HERMES_SANDBOX_SSH_PUBLIC_KEY: &key ${HERMES_MCP_TEST_PUBLIC_KEY:-}
+      MCP_GITHUB_URL: http://mcp-github:4000
+      MCP_GITEA_URL: http://mcp-gitea:${MCP_GITEA_TEST_PORT:-4000}
+      MCP_GITLAB_URL: ""
+    networks:
+      - mcp
+
+  sandbox-gitlab:
+    labels: *labels
+    image: ${HERMES_SANDBOX_IMAGE:?run the stack through the runners of tests/}
+    environment:
+      HERMES_SANDBOX_SSH_PUBLIC_KEY: *key
+      MCP_GITHUB_URL: ""
+      MCP_GITLAB_URL: http://mcp-gitlab:${MCP_GITLAB_TEST_PORT:-4000}
+    networks:
+      - mcp
+
+volumes:
+  gitea-data:
+    labels: *labels
+  gitea-token:
+    labels: *labels
+
+secrets:
+  # the GitLab token of this run of tests/mcp-servers.sh
+  gitlab_token:
+    environment: MCP_GITLAB_TEST_TOKEN
+
+networks:
+  default:
+    labels: *labels
+  # the sandboxes and the MCP servers
+  mcp:
+    labels: *labels
+    internal: true
+  # the MCP server of Gitea and Gitea only
+  mcp-gitea-gitea:
+    labels: *labels
+    internal: true

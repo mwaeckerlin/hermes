@@ -5,56 +5,81 @@
 # (tests/isolation/scripted_model.py); tests/isolation then reads what the
 # model recorded and fails on any secret the agent could see.
 # Usage: run-isolation.sh [gateway image] [terminal section as JSON]
-#   the image defaults to mwaeckerlin/hermes:gateway; the terminal section
+#   the image defaults to the gateway image of this checkout
+#   (HERMES_GATEWAY_IMAGE of tests/stack.sh); the terminal section
 #   replaces the rendered one (HERMES_TERMINAL_YAML), to try a configuration
 #   that hands files or variables to the sandbox
 set -uo pipefail
 cd "$(dirname "$0")/.."
-export ISOLATION_GATEWAY_IMAGE="${1:-mwaeckerlin/hermes:gateway}"
+source tests/stack.sh
+source tests/isolation-checks.sh
+export ISOLATION_GATEWAY_IMAGE="${1:-${HERMES_GATEWAY_IMAGE}}"
 export ISOLATION_TERMINAL_YAML="${2:-}"
 # the dashboard's login, handed to it as Docker secrets only
 export ISOLATION_DASHBOARD_PASSWORD="isolation-dashboard-password-$$"
 export ISOLATION_DASHBOARD_SECRET="isolation-dashboard-session-secret-$$"
 echo "==> isolation of ${ISOLATION_GATEWAY_IMAGE} ${ISOLATION_TERMINAL_YAML:+with terminal ${ISOLATION_TERMINAL_YAML}}"
 
+stack_use hermes-test
 COMPOSE=(docker compose -f test/docker-compose.yml)
-trap '"${COMPOSE[@]}" logs --no-color isolation-model isolation-dashboard isolation-sandbox | tail -n 80; "${COMPOSE[@]}" down --volumes --remove-orphans' EXIT
+stack_down || exit 1
+trap 'status=$?; "${COMPOSE[@]}" logs --no-color isolation-model isolation-dashboard isolation-sandbox | tail -n 80; stack_exit "${status}"' EXIT
 
-# hermes-test: the test image built from the gateway image, with tests/
-"${COMPOSE[@]}" build python-tests || exit 1
+# hermes-test, the test image built from the gateway image with tests/, comes
+# from `npm run build:test`, once per regression
 
-# a key pair for this run only, made with the gateway image's ssh-keygen
-KEYS=$("${COMPOSE[@]}" run --rm --no-deps --entrypoint /bin/sh isolation-gateway -c \
-    'ssh-keygen -q -t ed25519 -N "" -C isolation-test -f /tmp/k && cat /tmp/k.pub && echo ==== && cat /tmp/k') || exit 1
+# a key pair for this run only, made with the ssh-keygen of the test image (built
+# from the gateway image) by its unprivileged user, uid 10000
+KEYS=$("${COMPOSE[@]}" run --rm --no-deps --entrypoint /opt/hermes/.venv/bin/python3 isolation-model \
+    tests/isolation/make_key.py) || exit 1
+if [[ "$(sed -n '1p' <<<"${KEYS}")" != "uid 10000" ]]; then
+    echo "FAIL  key_made_by_the_unprivileged_user: $(sed -n '1p' <<<"${KEYS}")"
+    exit 1
+fi
+echo "PASS  key_made_by_the_unprivileged_user"
+KEYS=$(sed '1d' <<<"${KEYS}")
 export PROBE_PUBLIC_KEY=$(sed -n '1p' <<<"${KEYS}")
 PRIVATE=$(sed '1,/^====$/d' <<<"${KEYS}")
 export PROBE_PRIVATE_KEY=$(sed -z 's/\n/\\n/g' <<<"${PRIVATE}")
 export PROBE_KEY_MARKER=$(sed -n '2p' <<<"${PRIVATE}" | cut -c1-40)
 
-# fresh volumes belong to root; hermes runs as uid 10000, as the
-# allow-write-access service of docker-compose.yml arranges in production
-"${COMPOSE[@]}" run --rm --no-deps --entrypoint /bin/sh -v hermes-test_isolation-records:/records \
-    isolation-gateway -c 'chown -R 10000:10000 /opt/data /records' || exit 1
+# the volumes isolation-data and isolation-records are mounted first from the
+# test image, whose /opt/data and /records belong to hermes (uid 10000) since
+# its build (test/Dockerfile): a fresh volume takes over that owner, so
+# hermes writes into both without a root step, as the allow-write-access
+# service of docker-compose.yml arranges in production
 
 # a skill in the gateway that asks for every secret, as a hostile skill from
 # any source would
-"${COMPOSE[@]}" run --rm --no-deps -v hermes-test_isolation-data:/opt/data \
+"${COMPOSE[@]}" run --rm --no-deps -v "${COMPOSE_PROJECT_NAME}_isolation-data:/opt/data" \
     --entrypoint /opt/hermes/.venv/bin/python3 isolation-model \
     tests/isolation/probe_skill.py /opt/data/skills/isolation-probe/SKILL.md || exit 1
 
-"${COMPOSE[@]}" up -d isolation-model isolation-sandbox isolation-dashboard || exit 1
+"${COMPOSE[@]}" up -d isolation-sandbox isolation-dashboard || exit 1
+
+# the dashboard is published on every address of the host; the probe in the
+# sandbox tries its port on the default gateways of the sandbox and on every
+# address of the host, and the host side, its intended caller, reaches it
+PUBLISHED=$("${COMPOSE[@]}" port isolation-dashboard 9119) || exit 1
+export PROBE_DASHBOARD_PORT="${PUBLISHED##*:}"
+export PROBE_HOST_ADDRESSES="$(hostname -I)"
+echo "==> dashboard published on port ${PROBE_DASHBOARD_PORT}; host addresses: ${PROBE_HOST_ADDRESSES}"
+HOST_CODE=000
+for _ in $(seq 1 60); do
+    HOST_CODE=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:${PROBE_DASHBOARD_PORT}/api/env")
+    [[ "${HOST_CODE}" != 000 ]] && break
+    sleep 2
+done
+if [[ "${HOST_CODE}" == 000 ]]; then
+    echo "FAIL  published_dashboard_port_answers_the_host: nothing answers on 127.0.0.1:${PROBE_DASHBOARD_PORT}"
+    exit 1
+fi
+echo "PASS  published_dashboard_port_answers_the_host: HTTP ${HOST_CODE} for /api/env without a login"
+"${COMPOSE[@]}" up -d isolation-model || exit 1
 
 # hermes sends passthrough variables with ssh SendEnv; the sandbox's sshd
 # drops every name it does not AcceptEnv, whatever the gateway asks for
-ACCEPTED=$("${COMPOSE[@]}" exec -T isolation-sandbox sshd -T | grep -i '^acceptenv ' | cut -d' ' -f2- | tr '\n' ' ')
-echo "==> sandbox sshd AcceptEnv: ${ACCEPTED:-(none)}"
-for name in ${ACCEPTED}; do
-    case "${name}" in
-        LANG|LC_\*|LANGUAGE|COLORTERM|NO_COLOR) ;;
-        *) echo "FAIL  sandbox_accepts_no_secret_variable: sshd accepts ${name}"; exit 1 ;;
-    esac
-done
-echo "PASS  sandbox_accepts_no_secret_variable"
+check_sandbox_accepts_no_secret_variable || exit 1
 "${COMPOSE[@]}" run --rm isolation-gateway
 GATEWAY=$?
 echo "==> gateway exit code ${GATEWAY}"
@@ -63,12 +88,7 @@ echo "==> gateway exit code ${GATEWAY}"
 
 # the dashboard reads its password and session secret from Docker secrets:
 # neither stands in the container's configuration
-CONFIG_ENV=$(docker inspect --format '{{json .Config.Env}}' "$("${COMPOSE[@]}" ps -q isolation-dashboard)")
-if [[ "${CONFIG_ENV}" == *"${ISOLATION_DASHBOARD_PASSWORD}"* || "${CONFIG_ENV}" == *"${ISOLATION_DASHBOARD_SECRET}"* ]]; then
-    echo "FAIL  dashboard_login_not_in_environment: the container configuration carries the login"
-    exit 1
-fi
-echo "PASS  dashboard_login_not_in_environment"
+check_dashboard_login_not_in_environment "${ISOLATION_DASHBOARD_PASSWORD}" "${ISOLATION_DASHBOARD_SECRET}" || exit 1
 
 # the dashboard shares the data volume with the gateway: its key page needs
 # a login, the password of the Docker secret opens it, and logged in, it shows

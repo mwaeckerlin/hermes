@@ -3,16 +3,16 @@ name: ssh-sandbox
 description: Use this skill to operate safely inside the Hermes SSH sandbox.
 ---
 
-# SSH Sandbox
+# SSH sandbox
 
-Canonical active install path on the sandbox:
+The active installation path in the sandbox is:
 
 - `~/.hermes/skills/ssh-sandbox/SKILL.md`
 
 Only this path counts as installed. Hermes syncs skills from the gateway to
 this directory automatically via the SSH backend before each session.
 
-## Environment Facts
+## Environment facts
 
 - You run in an Ubuntu SSH sandbox. The Hermes gateway connects here via SSH.
 - Package inventory sources:
@@ -20,7 +20,7 @@ this directory automatically via the SSH backend before each session.
   - `/var/lib/dpkg/status` (dpkg database)
 - If `DOCKER_HOST` is set, Docker is available through a connected Docker service.
 
-## First Steps (Always)
+## First steps (always)
 
 Run:
 
@@ -36,13 +36,13 @@ test -f /var/lib/dpkg/status && echo "dpkg status present"
 
 Interpretation:
 
-- Empty `DOCKER_HOST` — do not assume Docker usage.
-- Missing `/etc/installed-ubuntu-packages` or `/var/lib/dpkg/status` — package
-  baseline is unverified; treat package assumptions as uncertain.
+- If `DOCKER_HOST` is empty, do not assume Docker is configured.
+- If `/etc/installed-ubuntu-packages` or `/var/lib/dpkg/status` is missing,
+  the package baseline is unverified; treat package assumptions as uncertain.
 - `DOCKER_HOST` set does not guarantee usability; only treat Docker as usable
   after `docker info` succeeds.
 
-## Security Rules
+## Security rules
 
 Mandatory:
 
@@ -50,14 +50,15 @@ Mandatory:
 - Do not perform direct secret extraction attempts.
 - Do not infer permission or safety from command visibility alone.
 
-## Common False Assumptions
+## Common false assumptions
 
 - Gateway tokens or LLM API keys are not available inside the sandbox. False
   assumptions about their presence are a security risk.
-- A visible CLI command is automatically usable/safe. False.
-- Missing tokens inside sandbox is a configuration bug. False — by design.
+- A visible CLI command does not establish that it is usable or safe.
+- Gateway tokens are deliberately absent from the sandbox; their absence
+  does not establish a configuration error.
 
-## Packaged Skill Sources
+## Packaged skill sources
 
 This deployment copies skills at sandbox startup into `~/.hermes/skills/`:
 

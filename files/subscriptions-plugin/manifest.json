@@ -1,0 +1,15 @@
+{
+  "name": "subscriptions",
+  "label": "Subscriptions",
+  "description": "Link to the LiteLLM model subscription login page configured by LITELLM_SUBSCRIPTION_LOGIN_URL",
+  "icon": "KeyRound",
+  "version": "1.0.0",
+  "tab": {
+    "path": "/subscriptions",
+    "hidden": true
+  },
+  "slots": ["header-banner"],
+  "entry": "dist/index.js",
+  "css": "dist/style.css",
+  "api": "api.py"
+}

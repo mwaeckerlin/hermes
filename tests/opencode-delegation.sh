@@ -15,13 +15,15 @@
 #
 # The OpenCode server runs from the sandbox image (the same OpenCode release);
 # its model is the recording OpenAI-compatible endpoint of tests/openai-stub.cjs,
-# which answers "pong". Needs the built sandbox image (`npm run build`).
+# which answers "pong". Needs the sandbox image of this checkout
+# (`npm run build:check`, HERMES_SANDBOX_IMAGE of tests/stack.sh).
 # Usage: tests/opencode-delegation.sh [<sandbox image>]
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
+source tests/stack.sh
 
-IMAGE="${1:-mwaeckerlin/hermes:sandbox}"
+IMAGE="${1:-${HERMES_SANDBOX_IMAGE}}"
 NETWORK="hermes-opencode-test-$$"
 STUB="hermes-opencode-stub-$$"
 SERVER="hermes-opencode-server-$$"
@@ -49,7 +51,7 @@ OPENCODE_CONFIG=$(printf '{"$schema":"https://opencode.ai/config.json","model":"
 serve() {
     local name="$1"
     shift
-    docker run -d --name "${name}" --network "${NETWORK}" --entrypoint opencode \
+    docker run -d --label "claude.machine-run=${PACTA_LOCK_HOLDER_MACHINE:-}" --name "${name}" --network "${NETWORK}" --entrypoint opencode \
         -e "OPENCODE_CONFIG_CONTENT=${OPENCODE_CONFIG}" "$@" \
         "${IMAGE}" serve --hostname 0.0.0.0 --port 4096 >/dev/null
     for _ in $(seq 1 90); do
@@ -78,11 +80,11 @@ else
     _fail "sandbox_has_opencode_client" "${VERSION}"
 fi
 
-docker network create "${NETWORK}" >/dev/null
+docker network create --label "claude.machine-run=${PACTA_LOCK_HOLDER_MACHINE:-}" "${NETWORK}" >/dev/null
 
 # the real entrypoint: the URL must reach the SSH sessions of the agent, and
 # the skill must land where hermes looks for it
-docker run -d --name "${SANDBOX}" --network "${NETWORK}" \
+docker run -d --label "claude.machine-run=${PACTA_LOCK_HOLDER_MACHINE:-}" --name "${SANDBOX}" --network "${NETWORK}" \
     -e "HERMES_SANDBOX_SSH_PUBLIC_KEY=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHermesOpenCodeContractTestKeyOnly0000000 test" \
     -e "HERMES_OPENCODE_URL=http://opencode-test:4096" -e "HERMES_OPENCODE_TIMEOUT=600" "${IMAGE}" >/dev/null
 _session_env_complete() {
@@ -104,7 +106,7 @@ else
     _fail "url_and_skill_reach_the_agent" "${SESSION_ENV}; sandbox log: $(docker logs --tail 15 "${SANDBOX}" 2>&1)"
 fi
 
-docker run -d --name "${STUB}" --network "${NETWORK}" --entrypoint node "${IMAGE}" -e "$(cat tests/openai-stub.cjs)" >/dev/null
+docker run -d --label "claude.machine-run=${PACTA_LOCK_HOLDER_MACHINE:-}" --name "${STUB}" --network "${NETWORK}" --entrypoint node "${IMAGE}" -e "$(cat tests/openai-stub.cjs)" >/dev/null
 
 if serve "${SERVER}"; then
     ANSWER=$(delegate "${SERVER}" "Reply with exactly: pong")
@@ -136,7 +138,7 @@ fi
 
 # a server that takes the connection and never answers: the wait ends after
 # HERMES_OPENCODE_TIMEOUT with a message that says so
-docker run -d --name "${SILENT}" --network "${NETWORK}" --entrypoint node "${IMAGE}" \
+docker run -d --label "claude.machine-run=${PACTA_LOCK_HOLDER_MACHINE:-}" --name "${SILENT}" --network "${NETWORK}" --entrypoint node "${IMAGE}" \
     -e "require('http').createServer(() => {}).listen(4096)" >/dev/null
 sleep 2
 STALLED=$(docker run --rm --network "${NETWORK}" -e "HERMES_OPENCODE_URL=http://${SILENT}:4096" -e "HERMES_OPENCODE_TIMEOUT=3" \

@@ -137,3 +137,9 @@ dist
 # Vite logs files
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+
+# the journal of tests/regression.mjs
+/build/
+
+# Python bytecode of the tests
+__pycache__/

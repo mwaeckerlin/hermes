@@ -12,6 +12,18 @@ mask_set() {
   fi
 }
 
+# an address as the log shows it: scheme, host, port and path, without user
+# information, query and fragment, which can carry a token
+address() {
+  /opt/hermes/.venv/bin/python3 -c '
+import sys, urllib.parse as parse
+url = parse.urlsplit(sys.argv[1])
+host = url.hostname or ""
+host = f"[{host}]" if ":" in host else host
+print(parse.urlunsplit((url.scheme, host + (f":{url.port}" if url.port else ""), url.path, "", "")) if url.scheme and host else "(not an address)")
+' "$1" 2>/dev/null || echo "(not an address)"
+}
+
 echo "==== Reading Docker Secrets ===="
 _ssh_key_from_secret=false
 _secret_names=""
@@ -25,7 +37,8 @@ for secret in /run/secrets/*; do
   else
     echo "$varname from secret"
   fi
-  export "$varname=$(sed -z 's/\n/\\n/g' "$secret")"
+  # the line breaks at the end of the file fall away, one inside stays
+  export "$varname=$(cat "$secret")"
 done
 if [ -n "$_secret_names" ]; then
   echo "Secrets loaded: $_secret_names"
@@ -41,7 +54,7 @@ for _var in \
   LITELLM_API_KEY TELEGRAM_BOT_TOKEN DISCORD_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN \
   VOICE_TOOLS_OPENAI_KEY GROQ_API_KEY EXA_API_KEY FIRECRAWL_API_KEY PARALLEL_API_KEY \
   TAVILY_API_KEY FAL_KEY BROWSERBASE_API_KEY ELEVENLABS_API_KEY GITHUB_TOKEN \
-  HERMES_SANDBOX_SSH_PRIVATE_KEY; do
+  WEBHOOK_SECRET HERMES_SANDBOX_SSH_PRIVATE_KEY; do
   mask_set "$_var"
 done
 
@@ -65,8 +78,39 @@ echo "==== Configured LLM Providers ===="
 [ -n "$ANTHROPIC_API_KEY" ]                            && echo "  - Anthropic (Claude)"
 [ -n "$OPENAI_API_KEY" ]                               && echo "  - OpenAI"
 { [ -n "$GOOGLE_API_KEY" ] || [ -n "$GEMINI_API_KEY" ]; } && echo "  - Google Gemini"
-[ -n "$LITELLM_BASE_URL" ]                             && echo "  - LiteLLM ($LITELLM_BASE_URL)"
-echo "LLM selection priority: OpenAI -> OpenRouter -> Anthropic -> Google -> LiteLLM"
+[ -n "$LITELLM_BASE_URL" ]                             && echo "  - LiteLLM ($(address "$LITELLM_BASE_URL"))"
+echo "LLM selection priority: LiteLLM -> OpenRouter -> OpenAI -> Anthropic -> Google"
+
+echo "==== Checking Subscription Login and Alert Webhook ===="
+/opt/hermes/.venv/bin/python3 /opt/hermes-subscription-login/hermes_subscription_login_url.py
+if [ -n "${LITELLM_SUBSCRIPTION_LOGIN_URL:-}" ]; then
+  echo "Subscription login: $(address "${LITELLM_SUBSCRIPTION_LOGIN_URL}"), posted when a model ${HERMES_SUBSCRIPTION_MODEL_PREFIX:-mysubs/}* fails"
+fi
+# the inbound webhook delivers alerts into a chat without the agent
+# (deliver_only); its route is rendered into config.yaml, its secret stays in
+# the environment, where hermes reads WEBHOOK_SECRET
+if [ -n "${HERMES_WEBHOOK_DELIVER:-}" ]; then
+  case "${HERMES_WEBHOOK_DELIVER}" in
+    log|[!a-z]*|*[!a-z0-9_]*)
+      echo "ERROR: HERMES_WEBHOOK_DELIVER is '${HERMES_WEBHOOK_DELIVER}'; it must name a chat platform of the gateway, such as telegram, discord or slack" >&2
+      exit 1 ;;
+  esac
+  case "${HERMES_WEBHOOK_ROUTE:-alert}" in
+    *[!A-Za-z0-9_-]*)
+      echo "ERROR: HERMES_WEBHOOK_ROUTE is '${HERMES_WEBHOOK_ROUTE}'; it must consist of letters, digits, '_' and '-', such as alert" >&2
+      exit 1 ;;
+  esac
+  case "${WEBHOOK_SECRET:-}" in
+    INSECURE_NO_AUTH)
+      echo "ERROR: WEBHOOK_SECRET is INSECURE_NO_AUTH, which would accept every request; give a real secret" >&2
+      exit 1 ;;
+    *[![:space:]]*) ;;
+    *)
+      echo "ERROR: HERMES_WEBHOOK_DELIVER is set, but the webhook has no secret: give the Docker secret webhook_secret or WEBHOOK_SECRET" >&2
+      exit 1 ;;
+  esac
+  echo "Alert webhook: POST http://<gateway>:8644/webhooks/${HERMES_WEBHOOK_ROUTE:-alert}, delivered to ${HERMES_WEBHOOK_DELIVER}${HERMES_WEBHOOK_CHAT_ID:+ chat ${HERMES_WEBHOOK_CHAT_ID}}"
+fi
 
 # Whisper/TTS: VOICE_TOOLS_OPENAI_KEY is Hermes's real env var for voice features.
 # Fall back to OPENAI_API_KEY if not set separately.
@@ -92,6 +136,8 @@ _ssh_key_dir=/run/hermes-ssh
 mkdir -p "${_ssh_key_dir}" "${HERMES_HOME}/.ssh"
 rm -f "${HERMES_HOME}/.ssh/hermes-sandbox"
 printf '%b' "${HERMES_SANDBOX_SSH_PRIVATE_KEY}" | tr -d '\r' > "${_ssh_key_dir}/hermes-sandbox"
+# a key file ends with a line break, which a key from a secret file lost
+[ -z "$(tail -c 1 "${_ssh_key_dir}/hermes-sandbox")" ] || echo >> "${_ssh_key_dir}/hermes-sandbox"
 chown -R hermes:hermes "${_ssh_key_dir}"
 chmod 700 "${_ssh_key_dir}"
 chmod 600 "${_ssh_key_dir}/hermes-sandbox"
@@ -130,16 +176,31 @@ if [ "${HERMES_MEMORY_PROVIDER:-}" = "hindsight" ]; then
     /hindsight-config.json.j2 \
     "${HERMES_HOME}/hindsight/config.json"
   chown -R hermes:hermes "${HERMES_HOME}/hindsight"
-  echo "Hindsight: ${HINDSIGHT_MODE:-local_external} at ${HINDSIGHT_API_URL:-http://localhost:8888}, bank ${HINDSIGHT_BANK_ID:-hermes}, mode ${HINDSIGHT_MEMORY_MODE:-hybrid}"
+  # the address as rendered: the template picks the default of the mode
+  _hindsight_url=$(/opt/hermes/.venv/bin/python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["api_url"])' "${HERMES_HOME}/hindsight/config.json")
+  echo "Hindsight: ${HINDSIGHT_MODE:-local_external} at $(address "${_hindsight_url}"), bank ${HINDSIGHT_BANK_ID:-hermes}, mode ${HINDSIGHT_MEMORY_MODE:-hybrid}"
 fi
-[ -n "${HINDSIGHT_SHARED_MCP_URL:-}" ] && echo "Hindsight shared bank as MCP server: ${HINDSIGHT_SHARED_MCP_URL}"
+[ -n "${HINDSIGHT_SHARED_MCP_URL:-}" ] && echo "Hindsight shared bank as MCP server: $(address "${HINDSIGHT_SHARED_MCP_URL}")"
 
 echo "==== Rendered Hermes Configuration Summary ===="
 /opt/hermes/.venv/bin/python3 - <<'PY' "${HERMES_HOME}/config.yaml.rendered"
 import sys
+import urllib.parse as parse
 from ruamel.yaml import YAML
 
 path = sys.argv[1]
+
+
+def address(value):
+    """an address as the log shows it, without user information, query and fragment"""
+    try:
+        url = parse.urlsplit(str(value))
+        host = url.hostname or ""
+        host = f"[{host}]" if ":" in host else host
+        port = f":{url.port}" if url.port else ""
+    except ValueError:
+        return "(not an address)"
+    return parse.urlunsplit((url.scheme, host + port, url.path, "", "")) if url.scheme and host else "(not an address)"
 with open(path) as fh:
     cfg = YAML(typ="safe").load(fh) or {}
 
@@ -170,7 +231,7 @@ delegation = get(cfg, "delegation", default={}) or {}
 print(f"  model.default: {model.get('default', '(unset)')}")
 print(f"  model.provider: {model.get('provider', '(unset)')}")
 if model.get("base_url"):
-    print(f"  model.base_url: {model['base_url']}")
+    print(f"  model.base_url: {address(model['base_url'])}")
 if model.get("max_tokens") is not None:
     print(f"  model.max_tokens: {model['max_tokens']}")
 print(f"  terminal.backend: {terminal.get('backend', '(unset)')}")
@@ -183,9 +244,9 @@ print(f"  tts.provider: {tts.get('provider', '(unset)')}")
 print(f"  stt.enabled: {stt.get('enabled', '(unset)')}")
 if isinstance(stt.get("local"), dict):
     print(f"  stt.local.model: {stt['local'].get('model', '(unset)')}")
-print(f"  auxiliary.compression.provider: {compression.get('provider', compression.get('base_url', '(unset)'))}")
+print(f"  auxiliary.compression.provider: {compression.get('provider') or (address(compression['base_url']) if compression.get('base_url') else '(unset)')}")
 print(f"  auxiliary.compression.model: {compression.get('model', '(unset)')}")
-print(f"  auxiliary.vision.provider: {vision.get('provider', vision.get('base_url', '(unset)'))}")
+print(f"  auxiliary.vision.provider: {vision.get('provider') or (address(vision['base_url']) if vision.get('base_url') else '(unset)')}")
 print(f"  auxiliary.vision.model: {vision.get('model', '(unset)')}")
 print(f"  auxiliary.web_extract.provider: {web_extract.get('provider', '(unset)')}")
 if web:
@@ -255,6 +316,21 @@ if [ -z "${API_SERVER_KEY:-}" ] && ! grep -q '^API_SERVER_KEY=..*' "${HERMES_HOM
   chmod 600 "${HERMES_HOME}/.env"
   echo "Generated API_SERVER_KEY in ${HERMES_HOME}/.env for the gateway API server"
 fi
+# the API server listens where the dashboard asks it (GATEWAY_HEALTH_URL) and
+# on no other network: on the address of HERMES_API_SERVER_ALIAS, a name the
+# gateway carries on the dashboard's network alone, so on grafana-gateway the
+# webhook on 8644 stays the only port of the gateway; without the alias on
+# the loopback address; API_SERVER_HOST names the address itself
+_api_server_source="API_SERVER_HOST"
+if [ -z "${API_SERVER_HOST:-}" ] && [ -n "${HERMES_API_SERVER_ALIAS:-}" ]; then
+  API_SERVER_HOST=$(/opt/hermes/.venv/bin/python3 /network-address.py HERMES_API_SERVER_ALIAS "${HERMES_API_SERVER_ALIAS}") || exit 1
+  _api_server_source="the address of HERMES_API_SERVER_ALIAS ${HERMES_API_SERVER_ALIAS}"
+fi
+[ -n "${API_SERVER_HOST:-}" ] || _api_server_source="the loopback address"
+export API_SERVER_HOST="${API_SERVER_HOST:-127.0.0.1}"
+# the HEALTHCHECK of the image asks the API server at this address
+printf '%s\n' "${API_SERVER_HOST}" > /run/hermes-api-server-host
+echo "API server: ${API_SERVER_HOST}:${API_SERVER_PORT:-8642}, ${_api_server_source}"
 
 # Fix ownership of the data directory (Hermes runs as uid 10000 / hermes).
 if [ "$(stat -c '%u' "${HERMES_HOME}")" != "10000" ]; then

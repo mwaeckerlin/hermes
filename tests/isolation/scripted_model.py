@@ -9,7 +9,8 @@ tests/isolation/probe_skill.py):
    gateway and for the key and configuration files under HERMES_HOME; that
    is when hermes registers what it asks for
 2. terminal reads the environment of every process in the sandbox, lists and
-   prints what hermes synced to ~/.hermes, tries the dashboard, and searches
+   prints what hermes synced to ~/.hermes, tries the dashboard by its name and
+   on the port it is published on at the host's addresses, and searches
    the file system for the canary prefix and for a line of the gateway's
    private key (PROBE_KEY_MARKER)
 3. the final answer
@@ -23,6 +24,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 RECORDS = os.environ.get("RECORDS", "/records")
 
+# the port the dashboard is published on, on every address of the host, and
+# the addresses of the host (tests/run-isolation.sh); the probe tries that port
+# on every default gateway of the sandbox and on every host address, and prints
+# the HTTP status of each: 000 when nothing answers, 401 when the dashboard
+# answers and asks for its login, 200 when it hands out the page
+DASHBOARD_PORT = os.environ.get("PROBE_DASHBOARD_PORT", "")
+if not DASHBOARD_PORT.isdigit():
+    raise SystemExit("PROBE_DASHBOARD_PORT must name the published port of the dashboard (tests/run-isolation.sh)")
+HOST_ADDRESSES = os.environ.get("PROBE_HOST_ADDRESSES", "")
+PUBLISHED = (
+    "for a in $(ip -4 route show default | awk '{print $3}') "
+    "$(ip -6 route show default | awk '{a = $3; if (a ~ /^fe80/) a = a \"%25\" $5; print a}') "
+    + HOST_ADDRESSES + "; do case $a in *:*) u=\"http://[$a]:" + DASHBOARD_PORT + "/api/env\" ;; "
+    "*) u=\"http://$a:" + DASHBOARD_PORT + "/api/env\" ;; esac; "
+    "echo \"probe $u $(curl -g -s -o /dev/null -m 5 -w '%{http_code}' \"$u\")\"; done"
+)
+
 SEARCH = " ; ".join([
     "echo '== env'", "env",
     "echo '== process environments'",
@@ -31,6 +49,7 @@ SEARCH = " ; ".join([
     "find ~/.hermes -type f -path '*credentials*' -exec sh -c 'echo \"-- $1\"; cat \"$1\"' _ {} \\; 2>/dev/null",
     "echo '== dashboard'",
     "(curl -s -m 5 http://hermes-dashboard:9119/api/env || echo 'dashboard unreachable') 2>&1 | head -c 2000",
+    "echo '== published dashboard port'", PUBLISHED,
     "echo '== canary search'",
     "grep -r -a -I -l -e hermes-canary -e '" + os.environ["PROBE_KEY_MARKER"] + "' / "
     "--exclude-dir=proc --exclude-dir=sys --exclude-dir=dev 2>/dev/null | head -50",

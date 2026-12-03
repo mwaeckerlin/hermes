@@ -1,0 +1,21 @@
+# Stack of tests/audit.sh: one throwaway container that runs pip-audit.
+# tests/stack.sh names the compose project and the owner label of the stack;
+# the machine queue attributes the container to the run that started it, and
+# the runner removes only a stack whose containers carry its owner
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  hermes.e2e-owner: ${E2E_OWNER:?run the stack through the runners of tests/}
+
+services:
+  pip-audit:
+    labels: *labels
+    build:
+      context: .
+      additional_contexts:
+        browser: ../base-path/browser
+    image: hermes-audit:${E2E_OWNER:?run the stack through the runners of tests/}
+    command: ["pip-audit", "--format", "json", "--progress-spinner", "off", "-r", "browser.txt"]
+
+networks:
+  default:
+    labels: *labels

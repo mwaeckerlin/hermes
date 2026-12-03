@@ -1,25 +1,37 @@
-# own project name: the directory name `test` is shared with the test stacks
-# of other repositories, whose containers then show up as orphans here
-name: hermes-test
+# tests/stack.sh names the compose project, since the directory name `test` is
+# shared with the test stacks of other repositories, and the owner label of the stack;
+# the machine queue attributes the containers to the run that started them, and
+# a runner removes only a stack whose containers carry its owner
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  hermes.e2e-owner: ${E2E_OWNER:?run the stack through the runners of tests/}
 
 services:
   # tests without a network: configuration, plugins, LiteLLM request
   python-tests:
+    labels: *labels
     build:
       context: ..
       dockerfile: test/Dockerfile
-    image: hermes-test
-    command: ["tests", "--ignore=tests/e2e", "--ignore=tests/e2e_key", "--ignore=tests/isolation", "--ignore=tests/base-path"]
+      args:
+        GATEWAY_IMAGE: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
+        DASHBOARD_IMAGE: ${HERMES_DASHBOARD_IMAGE:?run the stack through the runners of tests/}
+    image: ${HERMES_TEST_IMAGE:?run the stack through the runners of tests/}
+    command: ["tests", "--ignore=tests/e2e", "--ignore=tests/e2e_key", "--ignore=tests/isolation", "--ignore=tests/base-path", "--ignore=tests/alert", "--ignore=tests/alert_network", "--ignore=tests/alert_undeliverable", "--ignore=tests/dashboard_network"]
     network_mode: none
 
   # Hindsight memory end to end: a real Hindsight server that demands a key,
   # a proxy in front of it that adds the key, and the hermes test container,
   # which holds no key and reaches the server through the proxy
   hindsight-e2e:
+    labels: *labels
     build:
       context: ..
       dockerfile: test/Dockerfile
-    image: hermes-test
+      args:
+        GATEWAY_IMAGE: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
+        DASHBOARD_IMAGE: ${HERMES_DASHBOARD_IMAGE:?run the stack through the runners of tests/}
+    image: ${HERMES_TEST_IMAGE:?run the stack through the runners of tests/}
     command: ["tests/e2e"]
     environment:
       HINDSIGHT_TEST_PROXY_URL: http://hindsight-proxy:8888
@@ -36,7 +48,8 @@ services:
   # the Hindsight key held by the gateway (a Docker secret in production),
   # straight to the server
   hindsight-e2e-key:
-    image: hermes-test
+    labels: *labels
+    image: ${HERMES_TEST_IMAGE:?run the stack through the runners of tests/}
     command: ["tests/e2e_key"]
     environment:
       HINDSIGHT_TEST_DIRECT_URL: http://hindsight:8888
@@ -49,18 +62,40 @@ services:
 
   # the gateway image with its real entrypoint: renders hindsight/config.json
   # from the environment and reports the active memory provider
-  gateway-memory-status:
-    image: mwaeckerlin/hermes:gateway
+  gateway-memory-status: &memory-status
+    labels: *labels
+    image: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
     command: ["memory", "status"]
     # as the gateway service of docker-compose.yml
     init: true
-    environment:
+    environment: &memory-status-environment
       HERMES_SANDBOX_SSH_PRIVATE_KEY: not-a-real-key
       LITELLM_BASE_URL: http://litellm-proxy:4000/v1
       HERMES_MEMORY_PROVIDER: hindsight
       HINDSIGHT_API_URL: http://hindsight-proxy:8888
       HINDSIGHT_BANK_ID: hermes-start
     # the first start installs the Hindsight plugin from GitHub and PyPI
+
+  # the same with the login link set, whose plugin subscription-login the
+  # gateway names in plugins.enabled of config.yaml beside the memory provider
+  gateway-memory-status-login:
+    labels: *labels
+    <<: *memory-status
+    environment:
+      <<: *memory-status-environment
+      LITELLM_SUBSCRIPTION_LOGIN_URL: https://litellm.example.org/mysubs
+
+  # addresses with synthetic user information, query and fragment: the start
+  # log of the entrypoint shows each of them without these parts
+  gateway-start-log:
+    labels: *labels
+    <<: *memory-status
+    environment:
+      <<: *memory-status-environment
+      LITELLM_BASE_URL: http://user:synthetic-token@litellm-proxy:4000/v1?key=synthetic-token
+      HINDSIGHT_API_URL: http://user:synthetic-token@hindsight-proxy:8888
+      HINDSIGHT_SHARED_MCP_URL: http://user:synthetic-token@hindsight-proxy:8888/mcp/shared/?token=synthetic-token#synthetic-token
+      LITELLM_SUBSCRIPTION_LOGIN_URL: https://litellm.example.org/mysubs?token=synthetic-token
 
   # first start on an empty data volume that the dashboard shares, as in
   # docker-compose.yml: the dashboard starts once the gateway has started,
@@ -70,7 +105,8 @@ services:
   # held by the gateway alone, and the shared bank as MCP server straight on
   # Hindsight, with no proxy in front
   first-start-gateway:
-    image: mwaeckerlin/hermes:gateway
+    labels: *labels
+    image: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
     init: true
     environment: &first-start-gateway-env
       HERMES_SANDBOX_SSH_PRIVATE_KEY: not-a-real-key
@@ -90,7 +126,8 @@ services:
       - proxy-hindsight
 
   first-start-dashboard:
-    image: mwaeckerlin/hermes:dashboard
+    labels: *labels
+    image: ${HERMES_DASHBOARD_IMAGE:?run the stack through the runners of tests/}
     command: ["dashboard", "--host", "0.0.0.0"]
     depends_on:
       first-start-gateway:
@@ -113,6 +150,7 @@ services:
   # dashboard's init does; the lock file stays after the sync, so the time is
   # bounded, and a retry of the install starts after it.
   first-start-config-rewriter:
+    labels: *labels
     image: alpine
     user: "10000:10000"
     entrypoint: ["/bin/sh", "-c"]
@@ -131,7 +169,8 @@ services:
   # the gateway stopped in the middle of its first install and started again
   # on the half-written volume, as Swarm restarts a task
   restart-gateway:
-    image: mwaeckerlin/hermes:gateway
+    labels: *labels
+    image: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
     init: true
     environment: *first-start-gateway-env
     depends_on:
@@ -143,26 +182,77 @@ services:
       - default
       - proxy-hindsight
 
+  # the gateway entrypoint on a volume of its own and without a network: each
+  # run renders config.yaml and ends after `hermes memory status`, or stops
+  # before hermes starts; no network leaves the plugin install no source
+  entrypoint-gateway:
+    labels: *labels
+    image: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
+    command: ["memory", "status"]
+    init: true
+    environment:
+      HERMES_SANDBOX_SSH_PRIVATE_KEY: not-a-real-key
+      LITELLM_BASE_URL: http://litellm-proxy:4000/v1
+    volumes:
+      - entrypoint-data:/opt/data
+    network_mode: none
+
+  # `hermes mcp test` of the shared bank, the Hindsight key given as the Docker
+  # secret hindsight_api_key, straight on the server that demands it
+  hindsight-secret-gateway:
+    labels: *labels
+    image: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
+    command: ["mcp", "test", "hindsight-shared"]
+    init: true
+    environment: &shared-bank-env
+      HERMES_SANDBOX_SSH_PRIVATE_KEY: not-a-real-key
+      LITELLM_BASE_URL: http://litellm-proxy:4000/v1
+      HINDSIGHT_SHARED_MCP_URL: http://hindsight:8888/mcp/shared/
+    secrets:
+      - hindsight_api_key
+    depends_on:
+      hindsight:
+        condition: service_healthy
+    networks:
+      - proxy-hindsight
+
+  # the same without the key, which the server refuses
+  hindsight-keyless-gateway:
+    labels: *labels
+    image: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
+    command: ["mcp", "test", "hindsight-shared"]
+    init: true
+    environment: *shared-bank-env
+    depends_on:
+      hindsight:
+        condition: service_healthy
+    networks:
+      - proxy-hindsight
+
   # isolation: the real gateway with a secret in every variable it knows,
   # the real sandbox, and a scripted model that drives the agent to every
   # secret it could reach (tests/isolation/scripted_model.py)
   isolation-model:
-    image: hermes-test
+    labels: *labels
+    image: ${HERMES_TEST_IMAGE:?run the stack through the runners of tests/}
     entrypoint: ["/opt/hermes/.venv/bin/python3", "tests/isolation/scripted_model.py"]
     environment:
       PROBE_VARIABLES: &probe-variables >-
         HINDSIGHT_API_KEY LITELLM_API_KEY TELEGRAM_BOT_TOKEN
         DISCORD_BOT_TOKEN SLACK_BOT_TOKEN SLACK_APP_TOKEN GITHUB_TOKEN ELEVENLABS_API_KEY EXA_API_KEY
         TAVILY_API_KEY FAL_KEY BROWSERBASE_API_KEY GROQ_API_KEY VOICE_TOOLS_OPENAI_KEY
-        TOOL_GATEWAY_USER_TOKEN FIRECRAWL_API_KEY PARALLEL_API_KEY
+        TOOL_GATEWAY_USER_TOKEN FIRECRAWL_API_KEY PARALLEL_API_KEY WEBHOOK_SECRET
       PROBE_KEY_MARKER: ${PROBE_KEY_MARKER:-}
+      PROBE_DASHBOARD_PORT: &probe-dashboard-port ${PROBE_DASHBOARD_PORT:-}
+      PROBE_HOST_ADDRESSES: &probe-host-addresses ${PROBE_HOST_ADDRESSES:-}
     volumes:
       - isolation-records:/records
     networks:
       - isolation-model
 
   isolation-sandbox:
-    image: mwaeckerlin/hermes:sandbox
+    labels: *labels
+    image: ${HERMES_SANDBOX_IMAGE:?run the stack through the runners of tests/}
     hostname: hermes-sandbox
     environment:
       HERMES_SANDBOX_SSH_PUBLIC_KEY: ${PROBE_PUBLIC_KEY:-}
@@ -171,8 +261,9 @@ services:
         aliases: [hermes-sandbox]
 
   isolation-gateway:
+    labels: *labels
     # ISOLATION_GATEWAY_IMAGE runs the same test against another build
-    image: ${ISOLATION_GATEWAY_IMAGE:-mwaeckerlin/hermes:gateway}
+    image: ${ISOLATION_GATEWAY_IMAGE:-${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}}
     init: true
     command: ["-z", "Run the deployment check."]
     depends_on: [isolation-model, isolation-sandbox]
@@ -199,6 +290,7 @@ services:
       TOOL_GATEWAY_USER_TOKEN: hermes-canary-tool_gateway_user_token
       FIRECRAWL_API_KEY: hermes-canary-firecrawl_api_key
       PARALLEL_API_KEY: hermes-canary-parallel_api_key
+      WEBHOOK_SECRET: hermes-canary-webhook_secret
     volumes:
       - isolation-data:/opt/data
     networks:
@@ -207,9 +299,12 @@ services:
       - isolation-dashboard
 
   # the dashboard as in docker-compose.yml: shares the data volume and a
-  # network with the gateway, never one with the sandbox
+  # network with the gateway, never one with the sandbox, and is published on
+  # every address of the host, as docker-compose.yml does without BIND_ADDRESS;
+  # Docker chooses the host port, which tests/run-isolation.sh reads
   isolation-dashboard:
-    image: mwaeckerlin/hermes:dashboard
+    labels: *labels
+    image: ${HERMES_DASHBOARD_IMAGE:?run the stack through the runners of tests/}
     hostname: hermes-dashboard
     command: ["dashboard", "--host", "0.0.0.0"]
     environment:
@@ -221,22 +316,261 @@ services:
       - hermes_dashboard_basic_auth_secret
     volumes:
       - isolation-data:/opt/data
+    ports:
+      - "9119"
     networks:
       isolation-dashboard:
         aliases: [hermes-dashboard]
 
   isolation-check:
-    image: hermes-test
+    labels: *labels
+    image: ${HERMES_TEST_IMAGE:?run the stack through the runners of tests/}
     # -s: the probe's tool results stay in the log as evidence
     command: ["tests/isolation", "-s"]
     environment:
       PROBE_VARIABLES: *probe-variables
       PROBE_PRIVATE_KEY: ${PROBE_PRIVATE_KEY:-}
+      PROBE_DASHBOARD_PORT: *probe-dashboard-port
+      PROBE_HOST_ADDRESSES: *probe-host-addresses
     volumes:
       - isolation-records:/records
     network_mode: none
 
+  # alert webhook and subscription login (tests/run-alert.sh): a real ntfy
+  # server as the chat platform, a LiteLLM whose subscription models fail
+  # (tests/alert/litellm_sim.py), the real gateway with the webhook route and
+  # the plugin subscription-login, a second gateway whose model is no
+  # subscription model, and the test container, on a network without internet
+  alert-ntfy:
+    labels: *labels
+    image: binwiederhier/ntfy
+    # unprivileged, on a port above 1024
+    user: "1000:1000"
+    command: ["serve", "--listen-http", ":8080"]
+    healthcheck:
+      # the health check of the ntfy documentation
+      test: ["CMD-SHELL", "wget -q --tries=1 http://localhost:8080/v1/health -O - | grep -Eo '\"healthy\"\\s*:\\s*true' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    networks:
+      - alert
+
+  alert-litellm:
+    labels: *labels
+    image: ${HERMES_TEST_IMAGE:?run the stack through the runners of tests/}
+    entrypoint: ["/opt/hermes/.venv/bin/python3", "tests/alert/litellm_sim.py"]
+    networks:
+      - alert
+
+  alert-gateway:
+    labels: *labels
+    image: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
+    init: true
+    depends_on:
+      alert-ntfy:
+        condition: service_healthy
+      alert-litellm:
+        condition: service_started
+    environment:
+      HERMES_SANDBOX_SSH_PRIVATE_KEY: not-a-real-key
+      LITELLM_BASE_URL: http://alert-litellm:4000/v1
+      HERMES_DEFAULT_MODEL: mysubs/openai-codex/gpt-5.5
+      LITELLM_SUBSCRIPTION_LOGIN_URL: &login-url https://litellm.example.org/mysubs
+      NTFY_SERVER_URL: http://alert-ntfy:8080
+      NTFY_TOPIC: hermes-in
+      NTFY_PUBLISH_TOPIC: hermes-out
+      NTFY_ALLOWED_USERS: hermes-in
+      HERMES_WEBHOOK_DELIVER: ntfy
+      HERMES_WEBHOOK_ROUTE: grafana
+      # as in docker-compose.yml: the API server on the address of the name
+      # the gateway carries on the dashboard's network alone
+      HERMES_API_SERVER_ALIAS: alert-gateway-api
+      # a caller's values the entrypoint removes and overrides
+      # (gateway_process_is_not_interactive, code_execution_forced_off)
+      HERMES_INTERACTIVE: "1"
+      HERMES_CODE_EXECUTION_ENABLED: "true"
+    # WEBHOOK_SECRET comes from the Docker secret, as in a swarm
+    secrets:
+      - webhook_secret
+    volumes:
+      - alert-data:/opt/data
+    networks:
+      alert:
+      # as grafana-gateway of docker-compose.yml: the alert senders and the
+      # gateway
+      alert-grafana:
+      # as dashboard-gateway of docker-compose.yml: the dashboard and the
+      # gateway, nothing else
+      alert-dashboard:
+        aliases:
+          - alert-gateway-api
+
+  alert-gateway-other:
+    labels: *labels
+    image: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
+    init: true
+    depends_on:
+      alert-ntfy:
+        condition: service_healthy
+      alert-litellm:
+        condition: service_started
+    environment:
+      HERMES_SANDBOX_SSH_PRIVATE_KEY: not-a-real-key
+      LITELLM_BASE_URL: http://alert-litellm:4000/v1
+      HERMES_DEFAULT_MODEL: broken/model
+      LITELLM_SUBSCRIPTION_LOGIN_URL: *login-url
+      NTFY_SERVER_URL: http://alert-ntfy:8080
+      NTFY_TOPIC: other-in
+      NTFY_PUBLISH_TOPIC: other-out
+      NTFY_ALLOWED_USERS: other-in
+      # the route of Alertmanager: it sends the secret in X-Gitlab-Token, and
+      # its payload has no title and no message
+      HERMES_WEBHOOK_DELIVER: ntfy
+      HERMES_WEBHOOK_PROMPT: "{status}: {commonLabels.alertname} {commonAnnotations.summary}"
+      WEBHOOK_SECRET: ${ALERT_WEBHOOK_SECRET:-}
+    volumes:
+      - alert-other-data:/opt/data
+    networks:
+      - alert
+      # where Alertmanager reaches its webhook
+      - alert-grafana
+
+  # a gateway whose route no other test uses (tests/alert/test_webhook_template.py):
+  # its message holds a field of the alert, a field the alert lacks and the
+  # whole alert, and the suite spends its rate limit
+  alert-gateway-template:
+    labels: *labels
+    image: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
+    init: true
+    depends_on:
+      alert-ntfy:
+        condition: service_healthy
+      alert-litellm:
+        condition: service_started
+    environment:
+      HERMES_SANDBOX_SSH_PRIVATE_KEY: not-a-real-key
+      LITELLM_BASE_URL: http://alert-litellm:4000/v1
+      HERMES_DEFAULT_MODEL: broken/model
+      NTFY_SERVER_URL: http://alert-ntfy:8080
+      NTFY_TOPIC: template-in
+      NTFY_PUBLISH_TOPIC: template-out
+      NTFY_ALLOWED_USERS: template-in
+      HERMES_WEBHOOK_DELIVER: ntfy
+      HERMES_WEBHOOK_PROMPT: "{title} | {labels.absent} | {__raw__}"
+      WEBHOOK_SECRET: ${ALERT_WEBHOOK_SECRET:-}
+    volumes:
+      - alert-template-data:/opt/data
+    networks:
+      - alert
+
+  # the alert senders, real: Grafana, whose contact point test signs the body
+  # with the secret, and Alertmanager, which sends the secret in the header
+  # X-Gitlab-Token from the file of the Docker secret
+  alert-grafana-server:
+    labels: *labels
+    image: grafana/grafana:latest
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${ALERT_GRAFANA_PASSWORD:-}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    networks:
+      - alert-grafana
+
+  alert-alertmanager:
+    labels: *labels
+    image: prom/alertmanager:latest
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
+    configs:
+      - source: alertmanager
+        target: /etc/alertmanager/alertmanager.yml
+    secrets:
+      - webhook_secret
+    networks:
+      - alert-grafana
+
+  # the gateway with its secrets as Docker secret files, as in a swarm: the
+  # LiteLLM key and the operator's hint end with a line break, the hint and
+  # the SSH key carry line breaks inside (tests/run-alert.sh fills them)
+  secrets-gateway:
+    labels: *labels
+    image: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
+    init: true
+    depends_on:
+      alert-litellm:
+        condition: service_started
+    environment:
+      LITELLM_BASE_URL: http://alert-litellm:4000/v1
+      HERMES_DEFAULT_MODEL: working/model
+    secrets:
+      - litellm_api_key
+      - hermes_environment_hint
+      - hermes_sandbox_ssh_private_key
+    networks:
+      - alert
+
+  alert-check:
+    labels: *labels
+    image: ${HERMES_TEST_IMAGE:?run the stack through the runners of tests/}
+    command: ["tests/alert", "-v"]
+    environment:
+      NTFY_URL: http://alert-ntfy:8080
+      LITELLM_URL: http://alert-litellm:4000
+      WEBHOOK_BASE_URL: http://alert-gateway:8644
+      TEMPLATE_WEBHOOK_URL: http://alert-gateway-template:8644/webhooks/alert
+      GRAFANA_URL: http://alert-grafana-server:3000
+      ALERT_GRAFANA_PASSWORD: ${ALERT_GRAFANA_PASSWORD:-}
+      ALERTMANAGER_URL: http://alert-alertmanager:9093
+      ALERT_WEBHOOK_SECRET: ${ALERT_WEBHOOK_SECRET:-}
+      LOGIN_URL: *login-url
+      # the secret files of secrets-gateway as written, line breaks included
+      SECRETS_LITELLM_API_KEY: ${SECRETS_LITELLM_API_KEY:-}
+      SECRETS_ENVIRONMENT_HINT: ${SECRETS_ENVIRONMENT_HINT:-}
+    networks:
+      - alert
+      # where the APIs of Grafana and Alertmanager answer
+      - alert-grafana
+
+  # in the place of Grafana: shares the network alert-grafana with the gateway
+  # and no other network, and tries every port of the gateway from there
+  alert-grafana-probe:
+    labels: *labels
+    image: ${HERMES_TEST_IMAGE:?run the stack through the runners of tests/}
+    command: ["tests/alert_network", "-v"]
+    environment:
+      GATEWAY_HOST: alert-gateway
+    networks:
+      - alert-grafana
+
+  # in the place of the dashboard: shares the network alert-dashboard with the
+  # gateway and no other, and asks the gateway's health check there, at the
+  # address of GATEWAY_HEALTH_URL in docker-compose.yml
+  alert-dashboard-probe:
+    labels: *labels
+    image: ${HERMES_TEST_IMAGE:?run the stack through the runners of tests/}
+    command: ["tests/dashboard_network", "-v"]
+    environment:
+      GATEWAY_HEALTH_URL: http://alert-gateway:8642
+      # the gateway's API_SERVER_KEY, which the dashboard finds in the .env
+      # of the shared data volume (tests/run-alert.sh reads it)
+      GATEWAY_API_SERVER_KEY: ${GATEWAY_API_SERVER_KEY:-}
+    networks:
+      - alert-dashboard
+
+  # after tests/run-alert.sh stopped the chat server: an alert the gateway
+  # cannot deliver (tests/alert_undeliverable)
+  alert-undeliverable-check:
+    labels: *labels
+    image: ${HERMES_TEST_IMAGE:?run the stack through the runners of tests/}
+    command: ["tests/alert_undeliverable", "-v"]
+    environment:
+      WEBHOOK_URL: http://alert-gateway-other:8644/webhooks/alert
+      ALERT_WEBHOOK_SECRET: ${ALERT_WEBHOOK_SECRET:-}
+    networks:
+      - alert
+
   hindsight-proxy:
+    labels: *labels
     image: nginx:alpine
     configs:
       - source: hindsight-proxy
@@ -246,6 +580,7 @@ services:
       - proxy-hindsight
 
   hindsight:
+    labels: *labels
     image: ghcr.io/vectorize-io/hindsight:latest
     environment:
       HINDSIGHT_API_HOST: 0.0.0.0
@@ -269,6 +604,26 @@ services:
       - proxy-hindsight
 
 configs:
+  # Alertmanager hands every alert to the route of alert-gateway-other, with
+  # the webhook secret in X-Gitlab-Token, read from the Docker secret
+  alertmanager:
+    content: |
+      route:
+        receiver: hermes
+        group_by: [alertname]
+        group_wait: 1s
+        group_interval: 1s
+        repeat_interval: 1h
+      receivers:
+        - name: hermes
+          webhook_configs:
+            - url: http://alert-gateway-other:8644/webhooks/alert
+              send_resolved: false
+              http_config:
+                http_headers:
+                  X-Gitlab-Token:
+                    files:
+                      - /run/secrets/webhook_secret
   hindsight-proxy:
     content: |
       server {
@@ -289,16 +644,58 @@ secrets:
     environment: ISOLATION_DASHBOARD_PASSWORD
   hermes_dashboard_basic_auth_secret:
     environment: ISOLATION_DASHBOARD_SECRET
+  # the webhook secret of tests/run-alert.sh, for this run only
+  webhook_secret:
+    environment: ALERT_WEBHOOK_SECRET
+  # the secrets of secrets-gateway, for this run of tests/run-alert.sh only
+  litellm_api_key:
+    environment: SECRETS_LITELLM_API_KEY
+  hermes_environment_hint:
+    environment: SECRETS_ENVIRONMENT_HINT
+  hermes_sandbox_ssh_private_key:
+    environment: SECRETS_SSH_PRIVATE_KEY
+  # the Hindsight key of hindsight-secret-gateway, for this run of
+  # tests/run-e2e.sh only
+  hindsight_api_key:
+    environment: HINDSIGHT_SECRET_TEST_KEY
 
 networks:
+  default:
+    labels: *labels
   agent-proxy:
+    labels: *labels
   proxy-hindsight:
+    labels: *labels
   isolation-model:
+    labels: *labels
   isolation-sandbox:
+    labels: *labels
   isolation-dashboard:
+    labels: *labels
+  alert:
+    labels: *labels
+    internal: true
+  alert-grafana:
+    labels: *labels
+    internal: true
+  alert-dashboard:
+    labels: *labels
+    internal: true
 
 volumes:
   isolation-records:
+    labels: *labels
   isolation-data:
+    labels: *labels
   first-start-data:
+    labels: *labels
   restart-data:
+    labels: *labels
+  alert-data:
+    labels: *labels
+  alert-other-data:
+    labels: *labels
+  alert-template-data:
+    labels: *labels
+  entrypoint-data:
+    labels: *labels

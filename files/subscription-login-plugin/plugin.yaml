@@ -1,0 +1,3 @@
+name: subscription-login
+version: "1.0.0"
+description: Posts the login link of the model subscriptions (LITELLM_SUBSCRIPTION_LOGIN_URL) into the conversation whose subscription model failed

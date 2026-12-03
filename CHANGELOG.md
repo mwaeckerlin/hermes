@@ -1,4 +1,36 @@
-# Changelog
+- 2026-12-03 **1.0.12**
+    - `BIND_ADDRESS` selects the host address on which dashboard port 9119 is published. `127.0.0.1` limits it to the local machine. Without the setting, the port remains published on every IPv4 and IPv6 host address.
+    - The README identifies the gateway and dashboard base image and explains the workflow's hourly rebuild check.
+    - `ARCHITECTURE.md` describes the stack's services, networks, secrets and diagrams in the arc42 structure.
+    - `LITELLM_SUBSCRIPTION_LOGIN_URL` adds a model subscription login banner to every dashboard page, at the root and below a base path. A malformed address prevents dashboard and gateway startup with an error naming the setting.
+    - Refused subscription login addresses are reported through the setting name and a fixed reason. Diagnostics omit the rejected value and parser exception text, including credentials embedded in unreadable URLs or invalid ports.
+    - A failed subscription model request posts the configured login link into its conversation once per turn. `HERMES_SUBSCRIPTION_MODEL_PREFIX` selects the model names, with `mysubs/` as its default.
+    - Alerts of Grafana reach a chat without the agent: `HERMES_WEBHOOK_DELIVER` and `HERMES_WEBHOOK_CHAT_ID` name the chat, the alert is signed with the secret `webhook_secret`, the webhook listens on port 8644 of the gateway, which the stack publishes on no address of the host, the alert sender reaches it over the network `grafana-gateway`, and the message carries the login link when it is set
+    - From the network `grafana-gateway` the webhook is the only port of the gateway that answers
+    - `npm test` selects due build and test groups from a journal it resumes after an interruption, runs at most two at a time while enough memory stays free, runs again only the groups that have not passed on the current files, and runs chosen groups with `--only`
+    - An exclusive flock serializes regression calls sharing a journal. The scheduler and its direct npm children hold the descriptor, including during a pause. Checkout-specific stacks use their own project names and images; cleanup checks containers, volumes and networks and retains foreign or unresolved resources.
+    - The tests run the gateway, dashboard and sandbox images that `npm run build:check` builds under tags of the checkout, so a build of another checkout cannot replace an image between its build and its test; `npm run build` for the publication keeps its names
+    - Regression contracts cover source contents and modification times, invalidation after an edit or byte-identical restoration, and prerequisites checked against the identity measured before admission. Resume reruns the affected groups, and the final verdict counts passes for the ending identity.
+    - The ownership contracts include volume and network discovery by project label and name prefix, labels on the main and optional Swarm fixtures, and a source guard for Docker or Compose options joined to their values.
+    - Source contracts cover failed Git listings before and during a run, with the same-directory Git control. Ownership checks reject failed image-list producers, failed or unreadable Compose rendering and failed source scans.
+    - A push cancels the running pipeline of an earlier commit of the same branch; a pipeline started by hand continues
+    - Hindsight cloud mode defaults to `https://api.hindsight.vectorize.io`; local modes retain `http://localhost:8888`, and an explicit `HINDSIGHT_API_URL` takes precedence. Previously, cloud mode without that setting used the local address.
+    - Hindsight tools-only mode disables automatic turn retention while keeping the memory tools. Hybrid and context modes retain turns automatically.
+    - The gateway's startup log states the template's provider selection order: LiteLLM, OpenRouter, OpenAI, Anthropic, then Google.
+    - The gateway's startup log removes user information, query and fragment from the LiteLLM, Hindsight, shared bank and subscription login addresses. Earlier logs printed those values as configured, including credentials.
+    - The browser tests run in Chromium and Firefox. Their image installs `libatomic1`, required by Playwright's Node.js driver and absent from the updated `python:slim` base.
+    - The sandbox rejects an MCP address containing a username or password, with an error naming the variable. Accepted MCP addresses reach every agent shell.
+    - A subscription failure without a turn ID also posts one login link per turn. Previously, each retry posted another link.
+    - The dashboard reaches the health check of the gateway, where it asks for the state of the gateway: the API server of the gateway listens on the gateway's address on the network `dashboard-gateway` alone, the address of the name `HERMES_API_SERVER_ALIAS` (`hermes-gateway-api`) the gateway carries there, where it listened on the loopback address and the dashboard's request at `GATEWAY_HEALTH_URL` was refused
+    - `HERMES_PLATFORMS_YAML` and `HERMES_PLUGINS_YAML` override the corresponding sections of `config.yaml`.
+    - `MCP_GITEA_URL` and `MCP_GITLAB_URL` on the sandbox give the agent the addresses of an MCP server for Gitea and one for GitLab beside `MCP_GITHUB_URL`, each server holding its own token; each address reaches the agent only when it is set, both are empty by default, and the agent works with Gitea through `mwaeckerlin/mcp-gitea`
+    - Gateway Docker secrets preserve internal line breaks and remove trailing line breaks. Previously, each line break became the literal characters `\n`, which also reached the provider at the end of a key.
+    - New tests through the real gateway entrypoint cover `OVERWRITE_CONFIG=false`, the refused start with `terminal.env_passthrough`, `terminal.credential_files` or a local MCP server, and the validation and attempt limit of `HERMES_PLUGIN_INSTALL_ATTEMPTS`.
+    - New Hindsight tests cover automatic recall and retain in hybrid mode, context and tools mode, `HINDSIGHT_RETAIN_SOURCE`, `HINDSIGHT_TIMEOUT`, cloud mode, the key as Docker secret `hindsight_api_key`, and a successful connect of the shared bank as MCP server.
+    - New alert tests cover a template with a field of the alert, a missing field and `{__raw__}`, and the answers 413, 429 and 502. The running gateway process carries no `HERMES_INTERACTIVE` and has local code execution off, also when the caller sets both.
+    - The compose contract checks `no-new-privileges` on gateway, dashboard and sandbox, the sandbox's limit of 256 processes, and `BIND_ADDRESS` set to `[::1]` or `0.0.0.0`. Its text checks no longer count a match as a failure when `grep -q` closed the pipe early.
+    - The dashboard network test asks `/health/detailed` with the gateway's key and without it. The MCP test checks that the GitLab token stays in `mcp-gitlab`, and its token search counts only observations that ran; `tests/mcp-token-checks-contract.sh` covers that check.
+    - `npm run test:audit` audits the Python packages of the browser tests with `pip-audit` in a throwaway container.
 
 - 2026-10-27 **1.0.11**
     - The dashboard serves below a path of its own, such as `/hermes`, set with `HERMES_BASE_PATH`: the page, the assets, the pages loaded on demand such as Pairing with their dependencies, the plugin tabs, every API call, the websockets and the redirects lie below it, and the reverse proxy forwards the path unchanged, with no StripPrefix and no rewriting; unset, the dashboard serves at the root as before, and a malformed path stops its start with a message that names the variable
@@ -47,14 +79,14 @@
     - The dashboard starts again with the current Hermes, which requires a login: set a user name and a password (or its hash)
 
 - 2026-09-26 **1.0.2**
-    - The images are published for amd64 and arm64, built and published automatically on every change and every week, each under its tag, its tag with the build date, its tag with the version, and its tag with version and date
+    - Images are built and published for amd64 and arm64 on each change and weekly. Each has a base tag and aliases with its build date, version, and version plus date.
     - Pairing tab: approving a pending request works again with the current Hermes, which no longer hands out the pairing code; the tab approves the request itself and no longer shows an empty code column
     - The dashboard's frontend plugins are built on the mwaeckerlin build image instead of a foreign Node image
     - README: the pairing tab, the roles in the TODO tab, the rootless docker-in-docker and the GitHub MCP network are described as they are
 
 - 2026-07-28 **1.0.1**
-    - Docker-in-docker is now rootless: the sandbox's docker service runs the hardened mwaeckerlin/dockindock image instead of the foreign root-daemon docker:dind — a compromise of the inner daemon no longer yields a root process, and inner images persist on the daemon's real data path
+    - The sandbox's Docker service now uses rootless mwaeckerlin/dockindock in place of docker:dind. The daemon runs as an unprivileged user, and its images persist on its configured data path.
         - no host configuration is needed for this (no AppArmor profile, no sysctl change)
         - inner images from the previous root daemon are not reused; they are simply pulled again on first use
-    - The sandbox now builds on the shared base image mwaeckerlin/sandbox-base: the complete toolset, the hardened SSH configuration and the docker client are maintained and tested once for all agent sandboxes — the hermes sandbox only adds its skills and entrypoint
+    - The sandbox now builds on mwaeckerlin/sandbox-base, which supplies the shared toolset, SSH configuration and Docker client. The Hermes sandbox adds its own skills and entrypoint.
     - Feature and test registers added (FEATURES.md, TESTS.md) with an automatic guard, plus a stack wiring contract test (only mwaeckerlin images deployed, docker host/port wiring, privileges, skills, ownership bootstrap)

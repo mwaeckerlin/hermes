@@ -14,6 +14,8 @@ import requests
 PROXY_URL = os.environ.get("PROXY_URL", "http://proxy:8080").rstrip("/")
 PREFIX = os.environ.get("PREFIX", "/hermes")
 ROOT_URL = os.environ.get("ROOT_URL", "http://dashboard-root:9119").rstrip("/")
+WITHOUT_LOGIN_URL = os.environ.get("WITHOUT_LOGIN_URL", "http://dashboard-without-login-url:9119").rstrip("/")
+LOGIN_URL = os.environ["LOGIN_URL"]
 USERNAME = os.environ["DASHBOARD_USERNAME"]
 PASSWORD = os.environ["DASHBOARD_PASSWORD"]
 APP = PROXY_URL + PREFIX + "/"
@@ -94,6 +96,7 @@ def api_session(origin, prefix):
 def services_ready():
     wait_for(PROXY_URL + PREFIX + "/login")
     wait_for(ROOT_URL + "/login")
+    wait_for(WITHOUT_LOGIN_URL + "/login")
 
 
 def _signed_in(browser, origin, prefix):
@@ -121,6 +124,13 @@ def signed_in_at_root(browser):
 
 
 @pytest.fixture(scope="session")
+def signed_in_without_login_url(browser):
+    context, visit = _signed_in(browser, WITHOUT_LOGIN_URL, "")
+    yield context, visit
+    context.close()
+
+
+@pytest.fixture(scope="session")
 def api_below_base_path():
     return api_session(PROXY_URL, PREFIX)
 
@@ -128,3 +138,8 @@ def api_below_base_path():
 @pytest.fixture(scope="session")
 def api_at_root():
     return api_session(ROOT_URL, "")
+
+
+@pytest.fixture(scope="session")
+def api_without_login_url():
+    return api_session(WITHOUT_LOGIN_URL, "")

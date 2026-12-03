@@ -1,25 +1,13 @@
-# Simple Secure Hermes in SSH Sandbox
+# Hermes Docker images
 
-The AI agent never gets a token, a key or a password. The gateway keeps every credential, the agent's commands and files run in a separate sandbox container that holds none, and the agent is instructed never to ask you for one. An end-to-end test proves it on every build: it puts a marker value into every secret the gateway knows, lets the real agent search the sandbox for them the way a hostile model would, and fails on the first marker it finds (see [Secrets and the Agent](#secrets-and-the-agent)).
+Run [Hermes](https://github.com/NousResearch/hermes-agent) through chat platforms while its commands and files run in a separate SSH sandbox. The gateway holds the model and channel credentials; the sandbox provides development tools and its own Docker daemon.
 
-Run a fully sandboxed [NousResearch Hermes agent](https://github.com/NousResearch/hermes-agent) out of the box — locally or in a cloud.
+The dashboard adds a local TODO board, user approval through Pairing and a link to renew model subscriptions. Optional Hindsight memory preserves knowledge across conversations. OpenCode handles development in the sandbox or on a central server whose work can be followed in a browser.
 
-A sandboxed Hermes runs after these steps:
+[FEATURES.md](FEATURES.md) describes the capabilities, [TESTS.md](TESTS.md) maps their checks, and [ARCHITECTURE.md](ARCHITECTURE.md) explains the services and their interfaces.
 
-1. get an API key (e.g. [OpenRouter](https://openrouter.ai/keys), [Anthropic](https://console.anthropic.com/), or [OpenAI](https://platform.openai.com/api-keys))
-2. write some [configuration variables in `.env`](#local-development-setup)
-3. run `npm start`
-4. open the dashboard: [`http://localhost:9119/`](http://localhost:9119/)
 
-Port 8642 is the internal gateway API and health endpoint (`/health`) — it is **not** published to the host. The web dashboard runs as a separate service on port 9119 and is the only publicly exposed port.
-
-Or connect a chat platform (Telegram, Discord, Slack) and skip the HTTP ports entirely.
-
-The stack is written for security-aware developers with basic Docker know-how.
-
-All features are listed in [FEATURES.md](FEATURES.md), all tests in [TESTS.md](TESTS.md). The sandbox builds on [mwaeckerlin/sandbox-base](https://github.com/mwaeckerlin/sandbox-base); docker-in-docker runs the rootless [mwaeckerlin/dockindock](https://github.com/mwaeckerlin/dockindock), which needs no host configuration.
-
-![](doc/overview.svg)
+![Gateway and sandbox](doc/overview.svg)
 
 <details>
 <summary>PlantUML source</summary>
@@ -42,93 +30,773 @@ cloud Docker {
 
 </details>
 
-## Local TODO Dashboard Plugin
+## Usage
 
-The dashboard image includes a small local TODO plugin for agent task tracking. It stores tasks in the Hermes data volume, not on a public server.
+The administrator supplies the dashboard address and login. The sample stack publishes the dashboard at `http://localhost:9119/`. Chat platforms provide the conversation with the agent; the dashboard provides the TODO board and Pairing controls.
 
-A task moves through `open`, `in_progress`, `done`, `accepted` and `cancelled`. Each transition belongs to one side:
+### Tasks
 
-- **the human operator** (dashboard **TODO** tab) adds tasks, cancels a task in any state, accepts a `done` task or rejects it back to `open` with a comment, and deletes a task once it is `accepted` or `cancelled`
-- **the agent** (plugin API `POST /api/plugins/todo/claim-next` and `POST /api/plugins/todo/done/<id>`) claims the next open task and marks it `done`; the dashboard shows no button for these two transitions
-- both sides append short progress notes
+The TODO tab keeps tasks in the deployment's data volume. Under Add task, enter a title and optional notes, then select Add. The board groups tasks by Open, In Progress, Done, Accepted and Cancelled.
 
-The plugin persists JSON at:
+The agent claims an open task and marks its work Done through the plugin API. For a Done task, Accept records acceptance and Reject returns it to Open. Cancel is available for Open, In Progress and Done tasks; Delete is available for Accepted and Cancelled tasks.
 
-```text
-$HERMES_HOME/todo-plugin/todos.json
+The Progress note field and Add note append a note to a task. Accept, Reject and Cancel also attach the field's text to their action; an empty field uses the action's default comment. Notes remain visible with their timestamps. Refresh reloads the board.
+
+### Pairing
+
+A new chat user receives a pairing code to pass to the bot owner. The owner opens the Pairing tab, checks the platform and user in Pending Requests, and selects Approve. The tab approves the request directly; it needs no code entry. Revoke removes an approved user's access. The page refreshes every 15s; Refresh reloads it immediately.
+
+### Model subscriptions
+
+When the administrator configures the subscription login address, every dashboard page shows the Model subscriptions banner. Its link opens the LiteLLM login page in a new tab. A failed subscription model also posts the link into the conversation once per turn.
+
+The plugin selects subscription models by their configured name prefix. Every failure of a matching model can produce the link, including a failure caused by something other than an expired login. The message retains the model and HTTP status when one is available. Signing in again only addresses failures caused by the subscription login.
+
+### Credentials
+
+The gateway holds model and channel credentials. Commands and file operations run in the SSH sandbox. A message sent in the chat becomes part of the conversation sent to the model provider and stored in history. A credential already sent there needs revocation.
+
+
+## Administration
+
+### Local development setup
+
+The host needs Docker Engine with Compose, npm and the SSH key tools. Run the sample from the checked-out repository in a Bash shell. It uses a local `.env` file; production credentials can be mounted as Docker secrets.
+
+#### SSH keys and login
+
+```bash
+ssh-keygen -t ed25519 -f hermes-key -N "" -C "hermes-sandbox"
+cat > .env <<EOF
+HERMES_SANDBOX_SSH_PUBLIC_KEY=$(cat hermes-key.pub)
+HERMES_SANDBOX_SSH_PRIVATE_KEY=$(sed -z 's/\n/\\n/g' hermes-key)
+OPENROUTER_API_KEY=sk-or-...[YOUR-OPENROUTER-KEY]
+EOF
+rm hermes-key hermes-key.pub
 ```
 
-In this compose setup, dashboard and gateway both mount the `hermes-data` volume at `/opt/data`, so TODO data survives container rebuilds and is visible to the agent runtime via the shared Hermes data volume. The SSH sandbox remains isolated and does not mount this volume directly.
+You can also use a direct provider key:
 
-Override the path if needed:
+```bash
+# Anthropic
+ANTHROPIC_API_KEY=sk-ant-...
+
+# OpenAI
+OPENAI_API_KEY=sk-...
+
+# Google Gemini
+GOOGLE_API_KEY=AIza...
+```
+
+Without an explicit model override, the template selects the main model in this order: LiteLLM, OpenRouter, OpenAI, Anthropic, Google. `HERMES_DEFAULT_MODEL` replaces that model name. Vision and compression use their own provider order, documented below.
+
+The dashboard requires a login. Hermes refuses to serve it on the network without one. Add a user name and a password to `.env`:
+
+```bash
+HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin
+HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=[YOUR-DASHBOARD-PASSWORD]
+```
+
+For production, configure `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` and keep `HERMES_DASHBOARD_BASIC_AUTH_SECRET` fixed across restarts to preserve dashboard sessions. This command reads the password interactively and prints its hash:
+
+```bash
+docker compose run --rm --no-deps --user hermes --entrypoint /opt/hermes/.venv/bin/python3 hermes-dashboard -c 'from getpass import getpass; from plugins.dashboard_auth.basic import hash_password; print(hash_password(getpass("Dashboard password: ")))'
+```
+
+Mount the hash and session secret as [Docker secrets](#docker-secrets) in a Swarm deployment.
+
+#### Start
+
+`npm start` runs the stack in the foreground and shows the logs as they arrive:
+
+```bash
+npm start
+```
+
+`npm run start:daemon` runs it in the background:
+
+```bash
+npm run start:daemon
+```
+
+The sample dashboard opens at `http://localhost:9119/`.
+
+The dashboard first asks `http://hermes-gateway:8642/health/detailed` for the gateway's state, using `API_SERVER_KEY` as a Bearer credential when configured. It falls back to the public `/health` endpoint without that credential. `HERMES_API_SERVER_ALIAS` binds the gateway API to its address on `dashboard-gateway`. The sample publishes no gateway port.
+
+This setup is for local or trusted-network use only. Do not expose the dashboard port to the Internet without a TLS reverse proxy and authentication.
+
+### Security model
+
+The gateway runs the Hermes agent runtime and holds the credentials it uses. Terminal and file tools operate through SSH in `hermes-sandbox`. Local code execution in the gateway is disabled.
+
+The startup check rejects `terminal.env_passthrough`, `terminal.credential_files` and an MCP server with `command`, because those settings can give the sandbox gateway variables, files or local processes. Remote MCP servers use a `url` and hold their own forge tokens. The sandbox's SSH configuration accepts no forwarded secret variable.
+
+The SSH private key is written to `/run/hermes-ssh`, outside `$HERMES_HOME`, and removed from the gateway's environment after writing. Hermes' credential-file deny-list covers `.env` and `auth.json`; files requested by a skill can otherwise be copied from `$HERMES_HOME`. The gateway's private key is therefore kept outside that directory.
+
+The gateway clears `HERMES_INTERACTIVE` and adds an instruction against asking for credentials to `HERMES_ENVIRONMENT_HINT`. That instruction also tells the agent to warn before a credential enters the conversation. A model can disregard an instruction; the instruction does not technically prevent a question.
+
+The production stack applies `no-new-privileges` to the gateway, dashboard and sandbox, and limits the sandbox to 256 processes. The gateway's startup prepares its files as root, then switches to the `hermes` user before running Hermes. The dashboard retains upstream's s6 initialization, which starts as root and launches the dashboard as `hermes`.
+
+#### Networks and access
+
+Separate Docker networks connect the gateway and sandbox, dashboard and gateway, sandbox and Docker daemon, sandbox and GitHub MCP server, and sandbox and OpenCode gateway. The alert sender joins `grafana-gateway`. The full service layout appears in [Architecture](#architecture).
+
+The sample publishes dashboard port 9119 on every host address unless `BIND_ADDRESS` selects one. The dashboard requires its own login and serves plain HTTP. A public deployment needs a TLS reverse proxy and authentication. Publishing a port also makes it reachable from other bridge networks through the host; the dashboard's login is a separate control. [Docker's port documentation](https://docs.docker.com/engine/network/port-publishing/) describes this distinction.
+
+The gateway API uses port 8642 on `dashboard-gateway`; the webhook uses port 8644 and its own secret. An explicit `API_SERVER_HOST` can change where the API listens. Giving it `0.0.0.0` exposes the API on all gateway networks.
+
+For Docker Swarm, encrypted overlay networks protect traffic in transit. The sample shows `driver_opts.encrypted: "true"` for the relevant networks. The SSH client uses `StrictHostKeyChecking=no` for the sandbox's changing container host keys and relies on the Docker network's trust boundary. This does not protect against a compromised Docker host.
+
+#### Remaining risks
+
+The gateway and its plugins can access their process credentials. A defect in Hermes or one of its dependencies can expose those credentials. An authenticated dashboard user can read and change keys and configuration. Runtime configuration changes reach the startup isolation check only on the next gateway start.
+
+The Hindsight plugin installs its own Python dependencies under its declared version bounds. The inherited Hermes `pyproject.toml` declares a 3-day release-age limit for its dependency lock and exempts `certifi`; this declaration does not establish a waiting period for separately resolved plugin dependencies. The plugin itself comes from the commit pinned by the upstream plugin catalogue.
+
+The webhook HTTP server runs inside the gateway that holds the credentials. Its network, shared secret, size limit and rate limit reduce who can call it; they do not put it in a separate process or container. Its body-only HMAC signature has no replay protection.
+
+A central OpenCode server without a password accepts tasks from any caller that reaches it. The network must contain only callers intended to control that server, or a proxy must add its server password. [Development with OpenCode](#development-with-opencode) explains the setup.
+
+
+### Docker secrets
+
+The gateway converts each file in `/run/secrets/` into an environment variable. It uppercases the filename and replaces dashes with underscores. For example, `hermes_sandbox_ssh_private_key` becomes `HERMES_SANDBOX_SSH_PRIVATE_KEY`.
+
+The dashboard applies the same conversion through its s6 initialization. Its password or password hash and session secret can therefore come from Docker secrets without appearing in the container's configured environment. The username remains `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`.
+
+The gateway strips trailing line breaks from a secret file and preserves line breaks inside it. The dashboard follows the same rule. The configuration reference lists the variables used by each service.
+
+
+### Core variables
+
+| Variable | Required | Description |
+|---|---|---|
+| `HERMES_SANDBOX_SSH_PUBLIC_KEY` | **yes** | Ed25519 public key for sandbox SSH access |
+| `HERMES_SANDBOX_SSH_PRIVATE_KEY` | **yes** | Private key (`\n`-encoded), gateway → sandbox |
+| `BIND_ADDRESS` | no | Host address the dashboard port 9119 is published on; unset or empty publishes it on every address of the host, IPv4 and IPv6, as before. Trade-off: the dashboard speaks plain HTTP and can read and change keys, so `127.0.0.1` keeps it on the local machine, and every other address belongs behind a TLS reverse proxy. Docker Swarm ignores a host address in a port mapping |
+
+### Dashboard base path
+
+`HERMES_BASE_PATH` places the dashboard below a path such as `https://swarm-01/hermes/`. Pages, assets, plugins, API calls, websockets and redirects use that prefix. Without the setting, the dashboard serves at the root. The reverse proxy forwards the original path unchanged.
+
+| Variable | Default | Description |
+|---|---|---|
+| `HERMES_BASE_PATH` | *(empty)* | Path below which the dashboard serves, such as `/hermes`; empty or `/` serves at the root. Set on the dashboard service |
+
+A swarm service below `/hermes` behind Traefik:
+
+```yaml
+services:
+  hermes-dashboard:
+    image: mwaeckerlin/hermes:dashboard
+    command: ["dashboard", "--host", "0.0.0.0"]
+    environment:
+      HERMES_HOME: /opt/data
+      HERMES_BASE_PATH: /hermes
+      HERMES_DASHBOARD_BASIC_AUTH_USERNAME: admin
+    secrets:
+      - hermes_dashboard_basic_auth_password_hash
+      - hermes_dashboard_basic_auth_secret
+    volumes:
+      - hermes-data:/opt/data
+    deploy:
+      labels:
+        traefik.enable: "true"
+        traefik.http.routers.hermes.rule: PathPrefix(`/hermes`)
+        traefik.http.services.hermes.loadbalancer.server.port: "9119"
+```
+
+The reverse proxy forwards the original path without `stripprefix` middleware or its own redirect. The image redirects `/hermes` to `/hermes/` and discards incoming `X-Forwarded-Prefix` headers; `HERMES_BASE_PATH` determines the prefix. Requests outside that prefix still reach the dashboard at its root through its own port 9119, supporting the dashboard's self-test and clients inside the container.
+
+An invalid `HERMES_BASE_PATH` stops dashboard startup with an error naming that variable. A valid value starts with `/` and contains path segments made of letters, digits and `. _ ~ -`. Values such as `hermes`, `/a b` and `/x/../y` are rejected.
+
+### Forge MCP servers
+
+The agent reaches GitHub, Gitea and GitLab through MCP servers that hold the tokens; the sandbox gets their addresses and no token. The sandbox entrypoint exports every address that is set to `/etc/environment`, so the non-root SSH user can read it, and leaves out every address that is unset or empty. The sandbox reaches a server over a network it shares with it, such as `sandbox-mcp-github`.
+
+| Variable | Required | Description |
+|---|---|---|
+| `MCP_GITHUB_URL` | no (compose default) | MCP GitHub endpoint used by sandboxed sessions. Default in this setup: `http://mcp-github:4000`. Empty: no GitHub for the agent. |
+| `MCP_GITEA_URL` | no | MCP server of Gitea, such as `http://mcp-gitea:4000`, which holds the Gitea token. Empty by default: no Gitea for the agent. |
+| `MCP_GITLAB_URL` | no | MCP server of GitLab, such as `http://mcp-gitlab:4000`, which holds the GitLab token. Empty by default: no GitLab for the agent. |
+
+### Development with OpenCode
+
+The shipped `opencode-delegation` skill instructs the agent to hand software development to [OpenCode](https://opencode.ai). It selects one of two locations:
+
+- In the sandbox, OpenCode works on the agent's checkout with its tools and Docker. It comes with [mwaeckerlin/sandbox-base](https://github.com/mwaeckerlin/sandbox-base). The service `hermes-opencode-gateway`, using `mwaeckerlin/opencode:gateway`, adds credentials for LiteLLM models and Hindsight banks. The agent runs `opencode run "<task>"` in the checkout. The skill selects this mode by default when `OPENCODE_GATEWAY_URL` is set.
+- On the central [OpenCode server](https://github.com/mwaeckerlin/opencode), work takes place in the server's workspace and can be followed in its web interface. `opencode-delegate "<task>"` sends the task through the HTTP API, waits for the answer and prints it with the session ID. `--session <id>` continues that session. The skill selects this mode when the user wants to follow or take over the work in a browser, or when no sandbox gateway is configured. The helper addresses the measured OpenCode 1.18 behavior in which `opencode run --attach` produced no answer text without a terminal.
+
+| Variable | Required | Description |
+|---|---|---|
+| `OPENCODE_GATEWAY_URL` | no | Gateway of the OpenCode in the sandbox, `http://hermes-opencode-gateway:8080` in the compose file; set on the sandbox service, whose entrypoint exports it to `/etc/environment`; empty: no OpenCode in the sandbox |
+| `OPENCODE_MODELS` | no | Comma separated model names of LiteLLM for the OpenCode in the sandbox, the first is the default; set on the sandbox service |
+| `OPENCODE_SMALL_MODEL` | no | Model name of LiteLLM for small tasks of the OpenCode in the sandbox, such as session titles; set on the sandbox service; empty: OpenCode chooses |
+| `HINDSIGHT_SHARED_BANK` | no | Memory bank shared by all agents, MCP server `hindsight-shared` of the OpenCode in the sandbox; set on the sandbox service; empty: none |
+| `HINDSIGHT_OWN_BANK` | no | Memory bank of this agent, MCP server `hindsight-own` of the OpenCode in the sandbox; set on the sandbox service; empty: none |
+| `HERMES_OPENCODE_URL` | no | URL of the central OpenCode server (port 4096), e.g. `http://opencode-sandbox:4096`; set on the sandbox service, whose entrypoint exports it to `/etc/environment`; empty: no delegation |
+| `HERMES_OPENCODE_TIMEOUT` | no | Seconds `opencode-delegate` waits for OpenCode's answer before it gives up with a message (default `7200`); set on the sandbox service like the URL |
+
+The service `hermes-opencode-gateway` takes `LITELLM_URL` and `HINDSIGHT_URL`, which default to `http://litellm:4000` and `http://hindsight:8888`. Its key files are `LITELLM_API_KEY_FILE` and `HINDSIGHT_API_KEY_FILE`. The sample connects it only to `sandbox-opencode-gateway`; the deployment must also connect the upstream services or provide reachable upstream addresses and the required secret mounts.
+
+The sandbox reaches the central server directly, so it shares a network with it, and nothing else of the stack needs to. OpenCode's optional password (`OPENCODE_SERVER_PASSWORD_FILE` on the server) never belongs into the sandbox, because the agent could read it there. Without a password, whoever reaches port 4096 controls OpenCode, so the network between the sandboxes and OpenCode is joined by nothing else. Where that network is not closed, put a proxy in front of OpenCode that adds the password as HTTP basic auth (user `opencode`), and point `HERMES_OPENCODE_URL` at the proxy.
+
+### LLM providers
+
+Configure at least one model provider. Obtain a key from [OpenRouter](https://openrouter.ai/keys), [Anthropic](https://console.anthropic.com/) or [OpenAI](https://platform.openai.com/api-keys), or configure another provider listed below. Without a provider, the gateway exits with an error on startup.
+
+| Variable | Description |
+|---|---|
+| `OPENROUTER_API_KEY` | OpenRouter API key; the template selects `~moonshotai/kimi-latest` when this provider wins the main-model selection. |
+| `ANTHROPIC_API_KEY` | Direct Anthropic (Claude) |
+| `OPENAI_API_KEY` | Direct OpenAI; the template selects `gpt-4.6` when this provider wins the main-model selection. Also supplies Whisper/TTS when `VOICE_TOOLS_OPENAI_KEY` is unset |
+| `GOOGLE_API_KEY` / `GEMINI_API_KEY` | Google Gemini |
+| `LITELLM_BASE_URL` | LiteLLM proxy URL (OpenAI-compatible, e.g. `http://litellm:4000`) |
+| `LITELLM_API_KEY` | API key for the LiteLLM proxy (optional) |
+| `LITELLM_DEFAULT_MODEL` | Default model served by LiteLLM (default: `~moonshotai/kimi-latest`) |
+| `HERMES_DEFAULT_MODEL` | Override auto-selected default (e.g. `anthropic/claude-opus-4.6`) |
+
+`LITELLM_API_KEY` is optional; give a scoped LiteLLM key, ideally as the Docker secret `litellm_api_key`. The gateway sends it with every request, and it never reaches the agent (see [Secrets and the Agent](#security-model)). Without it, hermes sends the fixed placeholder `Authorization: Bearer no-key-required`, for a LiteLLM that needs no key or a proxy in front of it that sets the header.
+
+OpenRouter requests go directly to `https://openrouter.ai/api/v1`. Use its model slug without an `openrouter/` routing prefix. For example, `openrouter/openai/gpt-5` is rejected with `HTTP 400: openrouter/openai/gpt-5 is not a valid model ID`. When OpenRouter wins the provider selection, the template uses `~moonshotai/kimi-latest`. Set `HERMES_DEFAULT_MODEL` to another slug, such as `anthropic/claude-3-opus`; [OpenRouter's model catalogue](https://openrouter.ai/models) lists the available names.
+
+When OpenAI wins the provider selection, the template uses `gpt-4.6`. The API key supplies authentication; the model ID selects the model. Set `HERMES_DEFAULT_MODEL` to another OpenAI model ID to change it.
+
+### Subscription login
+
+LiteLLM can serve models of a subscription, such as a ChatGPT plan, whose login runs out from time to time; the plugin litellm-mysubs serves the page where the operator signs in again, `/mysubs` by default. With `LITELLM_SUBSCRIPTION_LOGIN_URL` the stack points the operator to that page in two places:
+
+- **Dashboard:** a banner below the navigation of every page, "Model subscriptions" with the link "Sign in", which opens the page in a new tab. Without the variable the banner does not appear.
+- **Chat:** when a request of the agent to a subscription model fails, the gateway posts the link into that conversation, once per turn however often hermes retries the request: "The model mysubs/openai-codex/gpt-5.5 failed with HTTP 401. Its subscription may need a new login: https://litellm.example.org/mysubs".
+
+| Variable | Service | Default | Description |
+|---|---|---|---|
+| `LITELLM_SUBSCRIPTION_LOGIN_URL` | dashboard and gateway | — | http or https address of the login page, such as `https://litellm.example.org/mysubs`; unset or empty: no banner and no message |
+| `HERMES_SUBSCRIPTION_MODEL_PREFIX` | gateway | `mysubs/` | the start of the name of every subscription model |
+
+Both dashboard and gateway reject an invalid `LITELLM_SUBSCRIPTION_LOGIN_URL` at startup. Their error names the setting and a fixed reason; it omits the rejected value and parser exception text, which can contain credentials. The value must be an HTTP or HTTPS URL with a host, without spaces, control characters or embedded credentials. Examples of rejected values are `litellm.example.org/mysubs`, `ftp://litellm.example.org/mysubs` and `https://admin:secret@litellm.example.org/`. Every dashboard user can see the configured link.
+
+#### Subscription models
+
+Hermes calls `api_request_error` from `agent/turn_api_error.py` after a failed model request. The hook receives the model, HTTP status, session, turn, provider, error class and exception text. LiteLLM plugin error text can vary, so `subscription-login` matches the model name against `HERMES_SUBSCRIPTION_MODEL_PREFIX`. It posts the link for a matching model regardless of status; other models produce no link.
+
+Setting the login URL enables `subscription-login` under `plugins.enabled` in `config.yaml`. The plugin posts into that turn's conversation. On the classic `hermes chat` CLI, the message appears at the end of the next turn.
+
+### Alert webhook
+
+The gateway takes alerts from Grafana and delivers each one into a chat as it is, without the agent and without a model call: the webhook platform of hermes with a route in `deliver_only` mode. The webhook listens on port 8644 of the gateway, which the stack publishes on no address of the host; the alert sender joins the network `grafana-gateway` and nothing else of the stack.
+
+| Variable | Default | Description |
+|---|---|---|
+| `HERMES_WEBHOOK_DELIVER` | — | the chat platform the alerts go to, one the gateway is connected to: `telegram`, `discord`, `slack`, `signal`, `matrix`, `mattermost`, `whatsapp`, `email`, `ntfy`; unset: no webhook |
+| `HERMES_WEBHOOK_CHAT_ID` | — | the chat on that platform, such as a Telegram chat id; unset: the home channel of the platform, such as `TELEGRAM_HOME_CHANNEL` |
+| `HERMES_WEBHOOK_ROUTE` | `alert` | the last segment of the address, letters, digits, `_` and `-` |
+| `HERMES_WEBHOOK_PROMPT` | `{title}`, a blank line, `{message}`, and a blank line and `Subscription login: <LITELLM_SUBSCRIPTION_LOGIN_URL>` when that is set | the message; `{field.subfield}` is a field of the alert's JSON, `{__raw__}` the whole JSON; a field the alert lacks stays as written |
+| `WEBHOOK_SECRET` | — | the shared secret, required with `HERMES_WEBHOOK_DELIVER`; better the Docker secret `webhook_secret` |
+| `HERMES_API_SERVER_ALIAS` | `hermes-gateway-api` in `docker-compose.yml`, empty in the image | a name the gateway carries on the network `dashboard-gateway` alone (`aliases`); the API server of the gateway (port 8642), which the dashboard asks at `GATEWAY_HEALTH_URL` for the state of the gateway, listens on the gateway's address on that network and on no other; a name that is malformed, does not resolve or leads out of the network of the gateway's interface stops the start of the gateway with a message that names the setting; empty: the loopback address |
+| `API_SERVER_HOST` | — | the address the API server listens on, instead of the one of `HERMES_API_SERVER_ALIAS`; an address such as `0.0.0.0` puts port 8642 on every network of the gateway, `grafana-gateway` included |
+
+The address of the alias is the one the kernel sends from to reach that name, checked against the network of the interface it leaves on. This is measured with Compose, where a container's name on a network resolves to the container itself (`tests/run-alert.sh`); in a swarm the name resolves to the virtual address of the service on its overlay network, which is not measured yet.
+
+The start of the gateway stops with a message that names the setting when `HERMES_WEBHOOK_DELIVER` is `log` or no platform name, when the route holds another character, and when the secret is missing, blank or `INSECURE_NO_AUTH`. The secret never stands in `config.yaml`: hermes reads `WEBHOOK_SECRET` from the environment as the secret of the route.
+
+#### Address and payload
+
+- **Address:** `POST http://hermes-gateway:8644/webhooks/alert` (the last segment is `HERMES_WEBHOOK_ROUTE`), from a container on the network `grafana-gateway`, which compose names `<project>_grafana-gateway`, such as `hermes_grafana-gateway`; a stack of the alert sender declares it as an external network of that name.
+- **Authentication:** the header `X-Webhook-Signature` with the hex HMAC-SHA256 of the raw body under the secret. A request without it, with another secret or over another body answers 401 and delivers nothing.
+- **Payload:** the default JSON of Grafana's webhook contact point; the default message takes its `title` and `message`.
+- **Answers:** 200 with `{"status": "delivered", …}` once the chat accepts the message, 401 without a valid signature, 404 for another route, 413 above 1MB, 429 above 30 requests per minute, and 502 when delivery fails, including when the chat server is unreachable.
+
+In Grafana, the contact point of the integration "Webhook" takes the address above, the method POST, and under "HMAC Signature" the secret, the header `X-Webhook-Signature` and no timestamp header.
+
+#### HMAC signatures
+
+With a timestamp header, Grafana signs `timestamp + ":" + body`. The Hermes base image inspected for this stack uses a dot for V2: `<timestamp>.<body>`, in the `X-Webhook-Signature-V2` header. These formats differ. The stack therefore uses V1, which signs only the body, and leaves Grafana's timestamp header unset. See the [Grafana webhook documentation](https://grafana.com/docs/grafana/latest/alerting/configure-notifications/manage-contact-points/integrations/webhook-notifier/) and the [signature validator in the inspected Hermes revision](https://github.com/NousResearch/hermes-agent/blob/bf0203a794a07aac3ff764972ab9087baa4e4f4e/gateway/platforms/webhook.py#L858-L908).
+
+V1 has no replay protection. Someone who captures a valid request can repeat it and deliver the alert again. Hermes drops repeated delivery IDs for an hour, but Grafana supplies none. Hermes logs a warning once per route about body-only signatures and replay attacks.
+
+#### Alertmanager
+
+Alertmanager's `webhook_config` provides HTTP authentication and custom headers through `http_config.http_headers`; it has no body-signing option. Hermes also accepts the shared secret itself in `X-Gitlab-Token`. Configure that header with `http_headers.<name>.files` to read the secret from a file. The [Alertmanager configuration reference](https://prometheus.io/docs/alerting/latest/configuration/) documents these settings.
+
+This sends the secret unchanged over the webhook's plain HTTP connection. Keep the `grafana-gateway` network limited to the intended sender and gateway. Alertmanager's default payload supplies neither `title` nor `message`, so set `HERMES_WEBHOOK_PROMPT` to its payload fields, for example `{status}: {commonLabels.alertname} {commonAnnotations.summary}`.
+
+#### Webhook in the gateway
+
+The webhook runs in the gateway process, alongside its keys and tokens. A flaw in that HTTP server can expose those credentials. The sample limits access through a dedicated network and a shared secret, and publishes no webhook host port. Its delivery-only route sends alerts straight to the chat without a model call. Hermes limits the request body to 1MB and a route to 30 requests per minute. A separate relay could keep the gateway off the sender's network; this stack includes no relay.
+
+### Hindsight memory
+
+[Hindsight](https://github.com/vectorize-io/hindsight) provides self-hosted agent memory. On the first start with `HERMES_MEMORY_PROVIDER=hindsight` and an empty data volume, the gateway installs the provider with `hermes plugins install hindsight --yes-deps --enable`. It uses the commit pinned in the Hermes plugin catalogue and resolves the plugin's Python dependencies. That start needs GitHub and PyPI; an installation failure prevents the gateway from starting without its configured memory.
+
+Hermes publishes the installed plugin only if `config.yaml` stayed unchanged during installation. Dashboard initialization can rewrite that shared file, so the gateway retries installation up to `HERMES_PLUGIN_INSTALL_ATTEMPTS` times, five by default. An interrupted installation starts again after a gateway restart.
+
+Later starts reuse the installed plugin, including after an image update. Run `hermes plugins update hindsight` in the gateway to update it to the commit pinned by the new image's catalogue. In the default `hybrid` memory mode, the agent automatically recalls and retains memories and has the tools `hindsight_retain`, `hindsight_recall` and `hindsight_reflect`. The installed catalogue plugin can provide additional memory tools. A second bank can be shared with other agents through an MCP server. The mode setting also supports automatic memory only or tools only.
+
+| Variable | Default | Description |
+|---|---|---|
+| `HERMES_MEMORY_PROVIDER` | — | `hindsight` activates the provider |
+| `HERMES_PLUGIN_INSTALL_ATTEMPTS` | `5` | attempts of the first install of the Hindsight plugin; a number of 1 or more |
+| `HINDSIGHT_API_URL` | `https://api.hindsight.vectorize.io` in cloud mode; `http://localhost:8888` otherwise | Hindsight server or its proxy; an explicit URL takes precedence |
+| `HINDSIGHT_MODE` | `local_external` | `local_external` for a self-hosted server; `cloud` for Hindsight Cloud |
+| `HINDSIGHT_BANK_ID` | `hermes` | The agent's own memory bank |
+| `HINDSIGHT_MEMORY_MODE` | `hybrid` | `hybrid` (automatic recall and retain plus tools), `context` (automatic only) or `tools` (tools only) |
+| `HINDSIGHT_BUDGET` | `mid` | Recall thoroughness: `low`, `mid`, `high` |
+| `HINDSIGHT_RETAIN_TAGS` | — | Tags on every retained memory, comma-separated |
+| `HINDSIGHT_RETAIN_SOURCE` | — | `metadata.source` on every retained memory |
+| `HINDSIGHT_TIMEOUT` | `120` | Seconds per request |
+| `HINDSIGHT_SHARED_MCP_URL` | — | MCP endpoint of the shared bank, `http://<server>:8888/mcp/<bank>/`; rendered into `mcp_servers` as `hindsight-shared`, beside the servers of `HERMES_MCP_SERVERS_YAML` |
+
+When `HERMES_MEMORY_PROVIDER=hindsight`, the gateway entrypoint writes the mode, server address, bank, memory mode, `auto_retain`, recall budget, retain tags and retain source to `$HERMES_HOME/hindsight/config.json` on every start. It sets `auto_retain=false` for tools-only mode and `true` for hybrid and context modes. `HINDSIGHT_TIMEOUT` remains an environment setting, and the shared MCP URL belongs to `config.yaml`. The Hindsight configuration file never holds a key. The Hindsight key (the server's `HINDSIGHT_API_TENANT_API_KEY`) is optional: give it to the gateway as `HINDSIGHT_API_KEY`, ideally as the Docker secret `hindsight_api_key`, or put a proxy in front of the server that adds `Authorization: Bearer <key>`. Either way it never reaches the agent.
+
+### Messaging channels
+
+Setting a channel's token enables that channel. An additional `enabled: true` setting is unnecessary.
+
+| Variable | Description |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | Telegram bot token (from @BotFather) |
+| `TELEGRAM_ALLOWED_USERS` | Comma-separated Telegram user IDs (default: open) |
+| `TELEGRAM_HOME_CHANNEL` | Default chat for cron job notifications |
+| `TELEGRAM_WEBHOOK_URL` | Switch to webhook mode (cloud deployments) |
+| `DISCORD_BOT_TOKEN` | Discord bot token |
+| `SLACK_BOT_TOKEN` | Slack bot OAuth token (`xoxb-…`) |
+| `SLACK_APP_TOKEN` | Slack app-level token for Socket Mode (`xapp-…`) |
+| `SLACK_ALLOWED_USERS` | Comma-separated Slack user IDs |
+| `WHATSAPP_ENABLED` | `true` to enable. Run `hermes whatsapp` to pair. |
+| `WHATSAPP_ALLOWED_USERS` | Comma-separated phone numbers |
+| `GATEWAY_ALLOW_ALL_USERS` | `true` (Hermes default) = anyone in your chat groups can use the bot; set to `false` and configure per-platform `*_ALLOWED_USERS` for production. |
+
+For Telegram bots created with @BotFather: if the bot should also work in group chats, run `/setprivacy` in BotFather and set the bot to `Disable`. Otherwise Telegram privacy mode will prevent the bot from seeing normal group messages.
+
+For a user who needs pairing, the bot sends a random code to pass to its owner. The owner can manage access in the dashboard's Pairing tab, at `http://localhost:9119/pairing` in the sample. Pending requests show the platform, user, age and Approve button; approved users have a Revoke button. The code remains in the chat, and the tab approves the request directly without a CLI command.
+
+### Command approvals
+
+This deployment executes agent commands inside the isolated SSH sandbox. The sandbox has no gateway secrets, no LLM tokens, and no direct host filesystem access, so command approval prompts are disabled by default:
+
+```yaml
+approvals:
+  mode: off
+```
+
+Use `HERMES_APPROVALS_MODE=manual` or `HERMES_APPROVALS_MODE=smart` if you run a different deployment where terminal commands can affect trusted systems.
+
+### Tool API keys
+
+| Variable | Description |
+|---|---|
+| `VOICE_TOOLS_OPENAI_KEY` | Whisper STT + OpenAI TTS. Defaults to `OPENAI_API_KEY` if unset. |
+| `GROQ_API_KEY` | Groq free-tier Whisper STT |
+| `EXA_API_KEY` | Exa web search |
+| `FIRECRAWL_API_KEY` | Firecrawl web scrape / crawl |
+| `PARALLEL_API_KEY` | Parallel web extract |
+| `TAVILY_API_KEY` | Tavily web search / extract |
+| `FAL_KEY` | fal.ai image generation |
+| `TOOL_GATEWAY_DOMAIN` | Custom/Nous Tool Gateway base domain (optional) |
+| `TOOL_GATEWAY_SCHEME` | Tool Gateway scheme, `https` by default upstream |
+| `TOOL_GATEWAY_USER_TOKEN` | Tool Gateway auth token for custom/self-hosted deployments |
+| `FIRECRAWL_GATEWAY_URL` | Firecrawl gateway endpoint override |
+| `NOUS_BASE_URL`, `NOUS_INFERENCE_BASE_URL`, `HERMES_PORTAL_BASE_URL` | Nous Portal/inference endpoint overrides |
+| `BROWSERBASE_API_KEY` | Browserbase cloud browser automation |
+| `BROWSERBASE_PROJECT_ID` | Browserbase project ID |
+| `ELEVENLABS_API_KEY` | ElevenLabs premium TTS |
+| `GITHUB_TOKEN` | GitHub token (Skills Hub + higher rate limits) |
+
+### Image generation
+
+Direct fal.ai usage:
+
+```env
+FAL_KEY=...
+HERMES_IMAGE_GEN_MODEL=fal-ai/gpt-image-2
+HERMES_IMAGE_GEN_USE_GATEWAY=false
+```
+
+Nous Tool Gateway / custom gateway usage:
+
+```env
+HERMES_IMAGE_GEN_USE_GATEWAY=true
+HERMES_IMAGE_GEN_MODEL=fal-ai/gpt-image-2
+TOOL_GATEWAY_DOMAIN=nousresearch.com
+TOOL_GATEWAY_SCHEME=https
+TOOL_GATEWAY_USER_TOKEN=...
+```
+
+For complete control, override the rendered section directly:
+
+```env
+HERMES_IMAGE_GEN_YAML={"use_gateway":true,"model":"fal-ai/gpt-image-2"}
+```
+
+### Speech output
+
+Hermes can reply to voice messages with synthesized speech. The template uses Microsoft TTS when no provider override or ElevenLabs key is set. Setting `ELEVENLABS_API_KEY` selects ElevenLabs; `HERMES_TTS_PROVIDER` takes priority.
+
+Automatic language matching (`model_overrides.enabled: true`, the default) instructs the TTS provider to select a voice for the detected language of the text.
+
+| Variable | Description |
+|---|---|
+| `HERMES_TTS_ENABLED` | `false` to disable voice replies to voice messages (default: `true`) |
+| `HERMES_TTS_PROVIDER` | Explicit TTS provider; takes priority over key-based selection. Without an override, the template selects `elevenlabs` with its key or `microsoft` without it |
+| `HERMES_TTS_MODEL_OVERRIDES_ENABLED` | `false` to disable automatic language-matched voice selection (default: `true`) |
+| `HERMES_TTS_YAML` | Override the entire `tts:` section with a JSON/YAML string |
+
+`HERMES_TTS_YAML` replaces the entire TTS section, including those individual settings.
+
+### Vision
+
+Hermes configures the model for images under `auxiliary.vision`. The template selects the provider in this order: OpenRouter, Anthropic, Google, OpenAI, LiteLLM. Explicit vision settings replace the fields supported by the selected branch:
+
+| Active key | Default vision provider & model |
+|---|---|
+| `OPENROUTER_API_KEY` | `openrouter` / `anthropic/claude-sonnet-4` |
+| `ANTHROPIC_API_KEY` | `anthropic` / `claude-sonnet-4-5` |
+| `GOOGLE_API_KEY` / `GEMINI_API_KEY` | `gemini` / `gemini-2.0-flash` |
+| `OPENAI_API_KEY` | `openai` / `gpt-4o` |
+| `LITELLM_BASE_URL` | LiteLLM proxy / `LITELLM_DEFAULT_MODEL` (or `gpt-4o`) |
+
+| Variable | Description |
+|---|---|
+| `HERMES_VISION_PROVIDER` | Override `auxiliary.vision.provider` in the OpenRouter, Anthropic, Google, OpenAI and no-key branches. The LiteLLM branch ignores this setting and uses its base URL; `HERMES_AUXILIARY_YAML` replaces the entire section |
+| `HERMES_VISION_MODEL` | Override the auto-selected vision model (`auxiliary.vision.model`) |
+| `HERMES_AUXILIARY_YAML` | Override the entire `auxiliary:` section (compression + vision + web_extract) |
+
+### Context compression
+
+Hermes compresses long conversations with `auxiliary.compression`. Its template selects the provider in this order: OpenRouter, Anthropic, Google, OpenAI, LiteLLM. This order differs from the main model's. `HERMES_COMPRESSION_MODEL` replaces the compression model while keeping that provider:
+
+| Active key | Provider | Default model |
+|---|---|---|
+| `OPENROUTER_API_KEY` | `main` (the main model's provider) | — (the main model) |
+| `ANTHROPIC_API_KEY` | `anthropic` | `claude-haiku-4-5` |
+| `GOOGLE_API_KEY` / `GEMINI_API_KEY` | `gemini` | `gemini-2.0-flash` |
+| `OPENAI_API_KEY` | `https://api.openai.com/v1` | `o4-mini` |
+| `LITELLM_BASE_URL` | LiteLLM proxy | `LITELLM_DEFAULT_MODEL` (or `gpt-4o-mini`) |
+| none of them | `auto` | — |
+
+| Variable | Description |
+|---|---|
+| `HERMES_COMPRESSION_MODEL` | Model of the context compression (`auxiliary.compression.model`); unset: the default of the table |
+
+### Web search
+
+The template selects the web backend in this order: Firecrawl, Parallel, Tavily, Exa. `HERMES_WEB_BACKEND` or `HERMES_WEB_YAML` takes priority over that selection.
+
+| Variable | Description |
+|---|---|
+| `HERMES_WEB_BACKEND` | Force a specific backend: `firecrawl` \| `parallel` \| `tavily` \| `exa` |
+| `HERMES_WEB_YAML` | Override the entire `web:` section with a JSON/YAML string |
+| `FIRECRAWL_API_KEY` | Firecrawl API key (search + scrape + crawl) |
+| `PARALLEL_API_KEY` | Parallel API key (search + extract) |
+| `TAVILY_API_KEY` | Tavily API key (search + extract + crawl) |
+| `EXA_API_KEY` | Exa API key (search + extract) |
+
+### Browser automation
+
+| Variable | Description |
+|---|---|
+| `HERMES_BROWSER_INACTIVITY_TIMEOUT` | Seconds before an idle browser session is auto-closed (default: `120`) |
+| `HERMES_BROWSER_COMMAND_TIMEOUT` | Timeout in seconds for browser commands (default: Hermes built-in) |
+| `HERMES_BROWSER_CDP_URL` | Attach to an existing Chrome via CDP URL instead of launching a headless browser |
+| `HERMES_BROWSER_YAML` | Override the entire `browser:` section with a JSON/YAML string |
+
+### PII redaction
+
+When `HERMES_PRIVACY_REDACT_PII=true`, the gateway hashes phone numbers, user IDs and chat IDs in the system prompt before sending context to the LLM.
+
+| Variable | Description |
+|---|---|
+| `HERMES_PRIVACY_REDACT_PII` | `true` to enable PII redaction (default: `false`) |
+| `HERMES_PRIVACY_YAML` | Override the entire `privacy:` section with a JSON/YAML string |
+
+### Response delay
+
+These settings add a delay before replies in messaging platforms.
+
+| Variable | Description |
+|---|---|
+| `HERMES_HUMAN_DELAY_MODE` | `off` (default) \| `natural` \| `custom` |
+| `HERMES_HUMAN_DELAY_MIN_MS` | Minimum delay in ms (custom mode, default: `800`) |
+| `HERMES_HUMAN_DELAY_MAX_MS` | Maximum delay in ms (custom mode, default: `2500`) |
+| `HERMES_HUMAN_DELAY_YAML` | Override the entire `human_delay:` section |
+
+### Prompt caching
+
+These settings control the prompt cache duration for Claude models through the Anthropic API or OpenRouter.
+
+| Variable | Description |
+|---|---|
+| `HERMES_PROMPT_CACHING_TTL` | Cache TTL: `5m` (default) or `1h` for long sessions with pauses |
+| `HERMES_PROMPT_CACHING_YAML` | Override the entire `prompt_caching:` section |
+
+### OpenRouter routing
+
+These settings control OpenRouter's provider routing when `OPENROUTER_API_KEY` is set.
+
+| Variable | Description |
+|---|---|
+| `HERMES_PROVIDER_ROUTING_SORT` | Sort strategy: `price` (default) \| `throughput` \| `latency` |
+| `HERMES_PROVIDER_ROUTING_YAML` | Full `provider_routing:` override (supports `sort`, `only`, `ignore`, `order`, etc.) |
+
+### Other settings
+
+| Variable | config.yaml key | Description |
+|---|---|---|
+| `HERMES_UNAUTHORIZED_DM_BEHAVIOR` | `unauthorized_dm_behavior` | `pair` (default — send pairing code) \| `ignore` |
+| `HERMES_TIMEZONE` | `timezone` | IANA timezone string (e.g. `Europe/Berlin`). Default: server-local time |
+| `HERMES_FILE_READ_MAX_CHARS` | `file_read_max_chars` | Maximum characters per `read_file` call. Hermes default: 100 000 |
+
+### Section overrides
+
+The gateway renders `files/config.yaml.j2` into `config.yaml.rendered` and normally copies it to `config.yaml` in `/opt/data` on startup. Most top-level sections have a matching `HERMES_<SECTION>_YAML` override; a JSON object is also valid YAML. The table lists the supported sections:
+
+| Variable | config.yaml section |
+|---|---|
+| `HERMES_MODEL_YAML` | `model:` |
+| `HERMES_TERMINAL_YAML` | `terminal:` |
+| `HERMES_COMPRESSION_YAML` | `compression:` |
+| `HERMES_MEMORY_YAML` | `memory:` |
+| `HERMES_SESSION_RESET_YAML` | `session_reset:` |
+| `HERMES_STREAMING_YAML` | `streaming:` |
+| `HERMES_SKILLS_YAML` | `skills:` |
+| `HERMES_AGENT_YAML` | `agent:` |
+| `HERMES_PLATFORM_TOOLSETS_YAML` | `platform_toolsets:` |
+| `HERMES_APPROVALS_YAML` | `approvals:` |
+| `HERMES_IMAGE_GEN_YAML` | `image_gen:` |
+| `HERMES_STT_YAML` | `stt:` |
+| `HERMES_TTS_YAML` | `tts:` |
+| `HERMES_AUXILIARY_YAML` | `auxiliary:` (compression + vision + web_extract) |
+| `HERMES_TOOL_OUTPUT_YAML` | `tool_output:` |
+| `HERMES_WEB_YAML` | `web:` |
+| `HERMES_BROWSER_YAML` | `browser:` |
+| `HERMES_PRIVACY_YAML` | `privacy:` |
+| `HERMES_VOICE_YAML` | `voice:` |
+| `HERMES_HUMAN_DELAY_YAML` | `human_delay:` |
+| `HERMES_PROMPT_CACHING_YAML` | `prompt_caching:` |
+| `HERMES_PROVIDER_ROUTING_YAML` | `provider_routing:` |
+| `HERMES_DELEGATION_YAML` | `delegation:` |
+| `HERMES_MCP_SERVERS_YAML` | `mcp_servers:` |
+| `HERMES_PLATFORMS_YAML` | `platforms:` (the alert webhook, see [Alert Webhook](#alert-webhook)) |
+| `HERMES_PLUGINS_YAML` | `plugins:` (the plugin `subscription-login`, see [Subscription Login](#subscription-login)) |
+| `HERMES_DISPLAY_YAML` | `display:` |
+| `HERMES_FALLBACK_MODEL_YAML` | `fallback_model:` |
+
+To add an MCP server:
+
+The MCP server runs in a container of its own and is reached by its `url`:
+
+```bash
+HERMES_MCP_SERVERS_YAML='{"time":{"url":"http://mcp-time:8000/mcp"}}'
+```
+
+A server with `command` would run inside the gateway, with the gateway's secrets in its environment; the gateway refuses to start with one (see [Security Model](#security-model)).
+
+To restrict a platform's toolsets:
+
+```bash
+HERMES_PLATFORM_TOOLSETS_YAML='{"telegram":["web","terminal","file","skills","todo"]}'
+```
+
+### Individual overrides
+
+The table describes the values this template renders. A whole-section override replaces its individual settings. The sample forwards variables declared in its service's `environment`; additional template variables need an entry there or a Docker secret with the corresponding lowercase name.
+
+| Variable | config.yaml path | Default |
+|---|---|---|
+| `HERMES_DEFAULT_MODEL` | `model.default` | auto-selected |
+| `HERMES_MODEL_PROVIDER` | `model.provider` | `custom` with LiteLLM; otherwise `auto` |
+| `HERMES_MODEL_BASE_URL` | `model.base_url` | — |
+| `HERMES_MAX_TURNS` | `agent.max_turns` | `60` |
+| `HERMES_GATEWAY_TIMEOUT` | `agent.gateway_timeout` | omitted; upstream default |
+| `HERMES_GATEWAY_TIMEOUT_WARNING` | `agent.gateway_timeout_warning` | — |
+| `HERMES_GATEWAY_DRAIN_TIMEOUT` | `agent.restart_drain_timeout` | — |
+| `HERMES_REASONING_EFFORT` | `agent.reasoning_effort` | omitted; upstream default |
+| `HERMES_AGENT_VERBOSE` | `agent.verbose` | `false` |
+| `HERMES_COMPRESSION_ENABLED` | `compression.enabled` | `true` |
+| `HERMES_COMPRESSION_THRESHOLD` | `compression.threshold` | `0.50` |
+| `HERMES_COMPRESSION_MODEL` | `auxiliary.compression.model` | per provider (see [Context compression](#context-compression)) |
+| `HERMES_MEMORY_ENABLED` | `memory.memory_enabled` | `true` |
+| `HERMES_USER_PROFILE_ENABLED` | `memory.user_profile_enabled` | `true` |
+| `HERMES_SESSION_RESET_MODE` | `session_reset.mode` | `both` |
+| `HERMES_SESSION_RESET_IDLE_MINUTES` | `session_reset.idle_minutes` | `1440` |
+| `HERMES_GROUP_SESSIONS_PER_USER` | `group_sessions_per_user` | `true` |
+| `HERMES_STREAMING_ENABLED` | `streaming.enabled` | `false` |
+| `HERMES_SKILLS_NUDGE_INTERVAL` | `skills.creation_nudge_interval` | `15` |
+| `HERMES_STT_ENABLED` | `stt.enabled` | `true` |
+| `HERMES_TTS_ENABLED` | `tts.enabled` | `true` |
+| `HERMES_TTS_PROVIDER` | `tts.provider` | `microsoft` (or `elevenlabs` if key set) |
+| `HERMES_TTS_MODEL_OVERRIDES_ENABLED` | `tts.model_overrides.enabled` | `true` |
+| `HERMES_VISION_PROVIDER` | `auxiliary.vision.provider` | selected by the vision provider order; ignored in the LiteLLM branch |
+| `HERMES_VISION_MODEL` | `auxiliary.vision.model` | auto-selected per provider (see Vision section) |
+| `HERMES_WEB_EXTRACT_PROVIDER` | `auxiliary.web_extract.provider` | `auto` |
+| `HERMES_WEB_EXTRACT_MODEL` | `auxiliary.web_extract.model` | — |
+| `HERMES_FILE_READ_MAX_CHARS` | `file_read_max_chars` | — (Hermes default: 100 000) |
+| `HERMES_TOOL_OUTPUT_MAX_BYTES` | `tool_output.max_bytes` | — (Hermes default: 50 000) |
+| `HERMES_TOOL_OUTPUT_MAX_LINES` | `tool_output.max_lines` | — (Hermes default: 2000) |
+| `HERMES_TOOL_OUTPUT_MAX_LINE_LENGTH` | `tool_output.max_line_length` | — (Hermes default: 2000) |
+| `HERMES_WEB_BACKEND` | `web.backend` | auto-detected from API keys |
+| `HERMES_BROWSER_INACTIVITY_TIMEOUT` | `browser.inactivity_timeout` | `120` |
+| `HERMES_BROWSER_COMMAND_TIMEOUT` | `browser.command_timeout` | — |
+| `HERMES_BROWSER_CDP_URL` | `browser.cdp_url` | — |
+| `HERMES_PRIVACY_REDACT_PII` | `privacy.redact_pii` | `false` |
+| `HERMES_VOICE_AUTO_TTS` | `voice.auto_tts` | `false` |
+| `HERMES_VOICE_MAX_RECORDING_SECONDS` | `voice.max_recording_seconds` | `120` |
+| `HERMES_HUMAN_DELAY_MODE` | `human_delay.mode` | — (`off`) |
+| `HERMES_HUMAN_DELAY_MIN_MS` | `human_delay.min_ms` | `800` |
+| `HERMES_HUMAN_DELAY_MAX_MS` | `human_delay.max_ms` | `2500` |
+| `HERMES_PROMPT_CACHING_TTL` | `prompt_caching.cache_ttl` | — (`5m`) |
+| `HERMES_PROVIDER_ROUTING_SORT` | `provider_routing.sort` | — (`price`) |
+| `HERMES_UNAUTHORIZED_DM_BEHAVIOR` | `unauthorized_dm_behavior` | — (`pair`) |
+| `HERMES_TIMEZONE` | `timezone` | — (server-local) |
+| `HERMES_DISPLAY_TOOL_PROGRESS` | `display.tool_progress` | `all` |
+| `HERMES_DISPLAY_COMPACT` | `display.compact` | `false` |
+| `HERMES_DISPLAY_SKIN` | `display.skin` | `default` |
+| `HERMES_MODEL_MAX_TOKENS` | `model.max_tokens` | omitted |
+| `HERMES_TERMINAL_SSH_HOST` | `terminal.ssh_host` | hermes-sandbox |
+| `HERMES_TERMINAL_SSH_USER` | `terminal.ssh_user` | somebody |
+| `HERMES_TERMINAL_SSH_PORT` | `terminal.ssh_port` | 22 |
+| `HERMES_TERMINAL_TIMEOUT` | `terminal.timeout` | 180s |
+| `HERMES_TERMINAL_LIFETIME` | `terminal.lifetime_seconds` | 300s |
+| `HERMES_APPROVALS_TIMEOUT` | `approvals.timeout` | omitted |
+| `HERMES_COMPRESSION_TARGET_RATIO` | `compression.target_ratio` | 0.20 |
+| `HERMES_COMPRESSION_PROTECT_LAST_N` | `compression.protect_last_n` | 20 |
+| `HERMES_MEMORY_CHAR_LIMIT` | `memory.memory_char_limit` | 2200 |
+| `HERMES_USER_CHAR_LIMIT` | `memory.user_char_limit` | 1375 |
+| `HERMES_MEMORY_NUDGE_INTERVAL` | `memory.nudge_interval` | 10 |
+| `HERMES_MEMORY_FLUSH_MIN_TURNS` | `memory.flush_min_turns` | 6 |
+| `HERMES_SESSION_RESET_AT_HOUR` | `session_reset.at_hour` | 4 |
+| `HERMES_STREAMING_EDIT_INTERVAL` | `streaming.edit_interval` | 0.3s; rendered when HERMES_STREAMING_ENABLED=true |
+| `HERMES_STREAMING_BUFFER_THRESHOLD` | `streaming.buffer_threshold` | 40; rendered when HERMES_STREAMING_ENABLED=true |
+| `HERMES_DELEGATION_MAX_ITERATIONS` | `delegation.max_iterations` | 50 |
+| `HERMES_DELEGATION_MAX_CONCURRENT` | `delegation.max_concurrent_children` | omitted |
+| `HERMES_DELEGATION_MAX_SPAWN_DEPTH` | `delegation.max_spawn_depth` | omitted |
+| `HERMES_STT_LOCAL_MODEL` | `stt.local.model` | base |
+| `HERMES_STT_LOCAL_LANGUAGE` | `stt.local.language` | omitted |
+| `HERMES_DISPLAY_INTERIM_MESSAGES` | `display.interim_assistant_messages` | true |
+| `HERMES_DISPLAY_BG_NOTIFICATIONS` | `display.background_process_notifications` | all |
+| `HERMES_DISPLAY_SHOW_REASONING` | `display.show_reasoning` | false |
+| `HERMES_DISPLAY_STREAMING` | `display.streaming` | true |
+| `HERMES_CODE_EXECUTION_TIMEOUT` | `code_execution.timeout` | 300s; local code execution stays disabled |
+| `HERMES_CODE_EXECUTION_MAX_TOOL_CALLS` | `code_execution.max_tool_calls` | 50; local code execution stays disabled |
+| `HERMES_FALLBACK_MODEL` | `fallback_model.model` | anthropic/claude-sonnet-4; rendered when OPENROUTER_API_KEY is set |
+
+### Configuration persistence
+
+The gateway stores `config.yaml` in the `hermes-data` volume at `/opt/data`. Every start renders the template and environment into `config.yaml.rendered` and normally copies it to `config.yaml`. Change an [individual setting](#individual-overrides) or a [whole section](#section-overrides), then restart the gateway to apply it. This also applies the image's template defaults, including disabled command approvals.
+
+`OVERWRITE_CONFIG=false` preserves an existing `config.yaml`. The gateway still produces `config.yaml.rendered` beside it, and uses that candidate as the active configuration only when `config.yaml` is absent. The isolation check reads the active configuration:
+
+```bash
+OVERWRITE_CONFIG=false npm start
+```
+
+### Operations
+
+`docker compose ps` shows service and health status. The dashboard first probes `/health/detailed` with `API_SERVER_KEY` when configured, then falls back to public `/health` without the key. The gateway image's health check reads the configured API address and asks `/health`. A healthy listener does not establish that a model, memory or chat operation succeeds.
+
+```bash
+docker compose ps
+docker compose logs hermes-gateway hermes-dashboard hermes-sandbox
+npm run stop
+```
+
+`npm run stop` stops the sample stack and keeps its named volumes. `npm run start:daemon` rebuilds and starts it in the background. Preserve `hermes-data`, `hermes-workspace` and `hermes-docker` when replacing containers. Hindsight holds its memory in the separately deployed Hindsight service.
+
+### Backup and restore
+
+The stack keeps gateway and dashboard state in `hermes-data`, sandbox files in `hermes-workspace` and inner Docker data in `hermes-docker`. Stop the stack before backing up these volumes so its processes cannot change the files during the copy. Preserve file ownership when restoring them, then start the stack with the restored volumes attached. Hindsight memory belongs to the separately deployed Hindsight service and needs its own backup.
+
+### Task storage
+
+The TODO plugin stores its JSON at `$HERMES_HOME/todo-plugin/todos.json`. In the sample, gateway and dashboard share `hermes-data` at `/opt/data`; the SSH sandbox does not mount that volume. `HERMES_TODO_FILE` selects another file location:
 
 ```yaml
 environment:
   HERMES_TODO_FILE: /opt/data/todo-plugin/todos.json
 ```
 
-## Security Model
-
-The primary security mechanism is **strict isolation**: the AI runs in a dedicated sandbox container that has no access to the gateway's secrets, host files, or production data.
-
-### Container Segregation
-
-- **Isolated sandbox** — the gateway controls all secrets. The agent executes commands inside the sandbox via SSH. No API keys, no LLM tokens, and no gateway configuration are accessible from the sandbox.
-- **Container hardening** — `no-new-privileges` and `pids_limit: 256` prevent privilege escalation and fork bombs.
-
-### Network Isolation
-
-- **Segregated networks** — each container pair communicates on its own internal Docker network. The gateway and sandbox share `gateway-sandbox`; the dashboard and gateway share `dashboard-gateway` (the dashboard has **no direct access to the sandbox**); the sandbox and the Docker-in-Docker daemon share `sandbox-dind`; the sandbox and the GitHub MCP service share `sandbox-mcp-github` (the `GITHUB_TOKEN` stays in the MCP service and never reaches the sandbox). No cross-network traffic between non-adjacent tiers.
-- **Network encryption** (production) — encrypt overlay networks when deploying to Docker Swarm: set `networks.<name>.driver_opts.encrypted: "true"` on each network, or add a service mesh.
-- **Minimal port exposure** — only port 9119 (dashboard) is published. The gateway port 8642 is internal only, reachable solely via the `dashboard-gateway` network. If you use a chat platform such as Telegram you can close port 9119 as well. *Do not expose port 9119 to the Internet without a TLS reverse proxy and authentication.*
-
-### Secrets and the Agent
-
-The model decides what the agent does, so the agent is treated as untrusted: nothing it can run or read holds a secret. The gateway, which holds them, keeps them away from the agent on every path hermes offers:
-
-- **Commands and files** — the agent's terminal and file tools run in the sandbox over SSH; local code execution in the gateway is switched off.
-- **Variables** — hermes can hand gateway variables to the sandbox (a skill's `required_environment_variables`, `terminal.env_passthrough`). It sends them with SSH `SendEnv`, and the sandbox's `sshd` accepts no such variable. The entrypoint also drops `HERMES_SANDBOX_SSH_PRIVATE_KEY` from the environment once it has written the key file.
-- **Files** — hermes can copy files from `$HERMES_HOME` into the sandbox (a skill's `required_credential_files`, `terminal.credential_files`). The SSH private key therefore lives in `/run/hermes-ssh`, outside `$HERMES_HOME`; `.env` and `auth.json` are on hermes' own deny-list.
-- **Configuration** — the gateway refuses to start when `terminal.env_passthrough` or `terminal.credential_files` is set, or when an MCP server would run inside the gateway (`command`); MCP servers run in containers of their own and are reached by `url`.
-- **Chat** — hermes asks for a skill's missing credential only on interactive surfaces, which the gateway never is. A standing instruction (`HERMES_ENVIRONMENT_HINT`) tells the agent never to ask for a password, token, API key or private key, and, when you offer or send one, to warn you first that it becomes part of the conversation, which goes to the model provider and into the history.
-- **Dashboard** — the sandbox shares no network with the dashboard, so the agent cannot reach its key and configuration pages.
-
-`npm run test:isolation` proves all of this against the real images (see [Development](#development)).
-
-Do not give the agent a secret: whatever you type into the chat is sent to the model provider and stored in the conversation history. If you have sent one, revoke it.
-
-### Remaining Risks
-
-- **The gateway holds the secrets.** Every channel token and API key the gateway needs sits in its process. hermes' own code uses them; a flaw in hermes, in a plugin or in a dependency of the gateway image can expose them without the agent's help.
-- **The rule against asking for secrets is an instruction.** A model can disregard it and ask anyway; nothing technical stops a question in the chat. The isolation stops a secret from reaching the agent unless you send it yourself.
-- **The dashboard can read and change keys and configuration.** Whoever logs in on port 9119 can write `.env`, change `config.yaml` while the gateway runs, and reveal keys stored in `.env`. It requires a login (`HERMES_DASHBOARD_BASIC_AUTH_*`) and speaks plain HTTP: publish it only behind a TLS reverse proxy, or not at all.
-- **A configuration changed at runtime is checked at the next start only.** The isolation check runs in the entrypoint; a `config.yaml` edited through the dashboard takes effect before it. The sandbox's `sshd` still drops every variable, and `$HERMES_HOME` holds no key file to copy.
-- **The SSH key of the sandbox is in the gateway.** Whoever controls the gateway controls the sandbox; the key never reaches the sandbox or the agent.
-- **Hindsight's dependencies skip the 14-day waiting period.** Hermes holds its own Python dependencies back until they are 14 days old; a plugin's dependencies follow the version bounds the plugin sets (`hindsight-client>=0.10.1,<1`), and hermes resolves them on the gateway's first start. A malicious release inside those bounds reaches the gateway, which holds the secrets, on its next start with an empty volume. The plugin code itself comes from the commit the hermes catalog pins.
-- **OpenCode without a password trusts its network.** The sandbox reaches the OpenCode server without a password, so every container on that network can hand OpenCode tasks, and OpenCode acts with its own model key. Only the agent sandboxes and OpenCode join that network (see [Development with OpenCode](#development-with-opencode)).
-
-### Docker Secrets
-
-- **Docker Secrets** (production) — use `docker secret` instead of environment variables. The gateway entrypoint reads every file in `/run/secrets/`, uppercases the filename, and exports it as an environment variable. Example: `/run/secrets/hermes_sandbox_ssh_private_key` → `HERMES_SANDBOX_SSH_PRIVATE_KEY`.
-- **Dashboard login as secrets:** the dashboard applies the same rule before it starts, so its login comes from the secrets `hermes_dashboard_basic_auth_password` (or `hermes_dashboard_basic_auth_password_hash`) and `hermes_dashboard_basic_auth_secret`, and neither the rendered stack nor `docker service inspect` shows it. Only the user name, `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`, stays a variable. The image's own init stays process 1: s6 runs the conversion in `/etc/cont-init.d` and hands the values to the dashboard.
-
-### SSH Trust Assumptions
-
-The gateway connects to the sandbox over SSH using `StrictHostKeyChecking=no`. This is intentional and acceptable because:
-
-- Both containers share an internal Docker network (`gateway-sandbox`) that is not reachable from outside Docker.
-- The security boundary is Docker network isolation, not SSH host key verification. Trusting Docker's internal networking is consistent with the overall threat model.
-- For multi-host deployments (Docker Swarm), enable overlay network encryption (see [Network Isolation](#network-isolation) above) to protect traffic in transit.
-
-Do **not** rely on SSH host key verification to protect against a compromised Docker host — that is outside the scope of this design.
 
 ### Docker-in-Docker
 
-The `hermes-dind` service provides an isolated Docker daemon for the sandbox. It is the rootless [mwaeckerlin/dockindock](https://github.com/mwaeckerlin/dockindock): the agent controls that daemon fully, and a compromise of the daemon yields its unprivileged user, never root. The host Docker daemon is completely separate.
+The `hermes-dind` service provides an isolated Docker daemon for the sandbox. `DOCKER_HOST=tcp://hermes-dind:2375` is already configured in the sandbox container. To disable DinD, comment out the `hermes-dind` service and remove the `DOCKER_HOST` environment variable and the `depends_on` entry from the sandbox service.
 
-## Full Architecture
+DinD is needed where Hermes builds, runs and tests containerized applications for developers and DevOps engineers. For general use (writing, research, scripting), it is not needed.
 
-![](doc/architecture.svg)
+The AI has full control of the DinD daemon. It can destroy all images/containers or exhaust disk space on the `hermes-docker` volume. DinD is isolated from the host Docker daemon and runs rootless, but within its own daemon the AI has unrestricted access. Enable only if you accept that risk.
+
+#### Swarm
+
+Docker Swarm does not support `privileged: true` in stack deploy files. Docker-in-Docker is therefore not supported in Swarm mode.
+
+### Production deployment
+
+Mount credentials as Docker secrets. For a Swarm deployment, enable the sample's encrypted overlay networks through `driver_opts.encrypted: "true"`.
+
+Publish dashboard port 9119 through an authenticated TLS reverse proxy and restrict direct access with the host firewall. A deployment used only through chat platforms can keep that port unpublished.
+
+Set `GATEWAY_ALLOW_ALL_USERS=false` and configure the per-platform user lists, such as `TELEGRAM_ALLOWED_USERS` and the corresponding `DISCORD_*` settings. Hermes defaults to open access.
+
+## Development
+
+```bash
+npm run build      # docker compose build of all images
+npm test           # resumes the suite through its journal (tests/regression.mjs)
+npm run build:doc  # regenerate doc/ diagrams from README.md and ARCHITECTURE.md
+```
+
+The test registry is [TESTS.md](TESTS.md). `npm test` uses `tests/regression.mjs` to select the groups due under its journal and their prerequisites, including the required image builds. The suite contains these checks:
+
+- Documentation, Compose wiring and runner locking: `tests/docs-contract.sh`, `tests/compose-contract.sh` and `test:lock`.
+- The Python packages of the browser tests: `pip-audit` in a throwaway container, through `tests/audit.sh` (`npm run test:audit`).
+- Frontend tests for the TODO, pairing and subscriptions plugins.
+- Python tests in the image derived from the gateway, through `test/docker-compose.yml`: configuration rendering, TODO storage and API, pairing API, keyless LiteLLM requests, base path parsing, routing and startup hook, and the subscription URL, startup validation, dashboard API and gateway plugin.
+- Real Hindsight memory through `tests/run-e2e.sh`, with credentials added by a proxy or held in the gateway.
+- Dashboard navigation and login at the root and below `/hermes`, through Traefik without StripPrefix, on a network without internet access. `tests/run-base-path.sh` runs Chromium and Firefox, checks the page's request paths and verifies the subscription banner with and without its setting.
+- Alert delivery and subscription failure messages through `tests/run-alert.sh`, using ntfy as the chat and a LiteLLM service whose subscription model requests fail.
+- Secret isolation through `tests/run-isolation.sh`, with the real agent searching for planted markers.
+- Central OpenCode delegation and sandbox OpenCode through its gateway, in `tests/opencode-delegation.sh` and `tests/opencode-local.sh`.
+- The forge MCP addresses and access paths through `tests/mcp-servers.sh`.
+
+`tests/run-e2e.sh` rejects any occurrence of "warning" in the captured startup output of `gateway-memory-status` and `gateway-memory-status-login`, regardless of case. This check has no warning allowlist.
+
+### Task API
+
+The TODO plugin exposes `POST /api/plugins/todo/claim-next` to claim the first open task and `POST /api/plugins/todo/done/<id>` to mark an in-progress task done. The dashboard provides neither transition as a button. Its Accept, Reject and Delete actions use their own endpoints; deleting requires an accepted or cancelled task.
+
+The cancel API accepts every declared task status, including states where the dashboard offers no Cancel button. These transitions describe the intended operator and agent workflow; the handler names do not establish separate authentication roles.
+
+### Security workarounds
+
+The [inspected Hermes manifest](https://github.com/NousResearch/hermes-agent/blob/bf0203a794a07aac3ff764972ab9087baa4e4f4e/pyproject.toml#L648-L659) declares a 3-day release-age limit when resolving its dependency lock and exempts `certifi`. Hindsight plugin dependencies follow their own version bounds, as described under [Remaining risks](#remaining-risks). A workaround must carry `SECURITY-WORKAROUND` and a review date at the affected source. `tests/docs-contract.sh` fails when such a date has passed.
+
+### Images and tags
+
+The stack builds three images, `mwaeckerlin/hermes:gateway`, `mwaeckerlin/hermes:dashboard` and `mwaeckerlin/hermes:sandbox`. The gateway and the dashboard build on `nousresearch/hermes-agent:latest`, the upstream Hermes this stack runs; the sandbox builds on `mwaeckerlin/sandbox-base`. The GitHub workflow `.github/workflows/docker.yml` calls the shared workflow of [mwaeckerlin/scratch](https://github.com/mwaeckerlin/scratch) on every push to `master`, and every hour it checks whether a parent image or a download changed or an image is a week old and then builds as well: it builds each image natively for amd64 and arm64 with `docker compose build`, runs `npm test`, and publishes one multi-platform image per tag. Every image is published under its tag, its tag with the build date, its tag with the version, and its tag with version and date. The gateway at version 1.0.2, built on 26 September 2026, carries these tags:
+
+| Tag | Moves |
+| --- | --- |
+| `gateway` | with every build |
+| `gateway-20260926` | with builds on that date |
+| `gateway-1.0.2` | with every build of that version |
+| `gateway-1.0.2-20260926` | with builds of that version on that date |
+
+The version is the one in `package.json`. The repository needs the secret `DOCKERHUB_TOKEN`, a Docker Hub access token with read and write.
+
+## Internals
+
+### Base path mechanism
+
+Upstream already serves the dashboard below a path when a proxy strips that path and names it in the header `X-Forwarded-Prefix`: the server writes the prefix into the page as `window.__HERMES_BASE_PATH__`, into the asset URLs of the page and the stylesheets, into the login page, the cookie paths and its redirects, and the browser bundle builds every API call, websocket, plugin URL and route from it. The image takes the place of that proxy, and changes one line of the bundle:
+
+- **Hook** (`files/base-path/hermes_base_path.py`): the file `hermes-base-path.pth` in the site-packages of the hermes virtualenv calls `install()` at the start of every Python process of the virtualenv. Without `HERMES_BASE_PATH` it returns at once. With it, it waits for the import of `uvicorn.config` and wraps `Config.load`, which resolves the application uvicorn serves, so the dashboard's server serves through `BasePathApp`; a wrong value stops the start there with the message.
+- **Requests** (`BasePathApp`, an ASGI application): every HTTP request and websocket below the base path reaches the dashboard without the base path and with `X-Forwarded-Prefix` set to it; the client's own header of that name is dropped. A root-absolute `Location`, or one on the host of the request, that does not lie below the base path gets it in front. The bare path is answered with a redirect to its slash form. Requests outside the base path reach the dashboard unchanged.
+- **Preload helper** (the dashboard bundle in `$HERMES_WEB_DIST/assets`): upstream builds its bundle with Vite for the base `/`. A page the dashboard loads on demand, such as Pairing, is imported relative to its chunk and lands below the base path, but Vite's preload helper first preloads the page and its dependencies from `"/" + file`, its `assetsURL` function, which `X-Forwarded-Prefix` does not reach. The build replaces that function with one that puts `window.__HERMES_BASE_PATH__`, the prefix the page carries, in front; at the root that value is empty and the URLs stay as before.
+- **Build check** (`files/base-path/install-hook.py`, run by `Dockerfile.dashboard`): counts the texts of upstream the mechanism relies on, the reading of `X-Forwarded-Prefix` and the prefix written into the page and into the login redirect, and stops the build with the file and the text when upstream changed them. It patches the preload helper only when the scripts of the bundle carry it exactly once, and otherwise stops the build with the count and the files. It then installs the `.pth` file and starts a fresh Python of the virtualenv once with and once without `HERMES_BASE_PATH`, to check that uvicorn serves through `BasePathApp` in the first case only.
+
+### Architecture
+
+![Service architecture](doc/architecture.svg)
 
 <details>
 <summary>PlantUML source</summary>
@@ -177,582 +845,6 @@ sshd --> gh : "MCP :4000"
 
 </details>
 
-## Local Development Setup
+## Licence
 
-For local testing with `docker compose` and a `.env` file.
-
-### 1. Generate SSH Keypair and `.env`
-
-```bash
-ssh-keygen -t ed25519 -f hermes-key -N "" -C "hermes-sandbox"
-cat > .env <<EOF
-HERMES_SANDBOX_SSH_PUBLIC_KEY=$(cat hermes-key.pub)
-HERMES_SANDBOX_SSH_PRIVATE_KEY=$(sed -z 's/\n/\\n/g' hermes-key)
-OPENROUTER_API_KEY=sk-or-...[YOUR-OPENROUTER-KEY]
-EOF
-rm hermes-key hermes-key.pub
-```
-
-You can also use a direct provider key:
-
-```bash
-# Anthropic
-ANTHROPIC_API_KEY=sk-ant-...
-
-# OpenAI
-OPENAI_API_KEY=sk-...
-
-# Google Gemini
-GOOGLE_API_KEY=AIza...
-```
-
-The rendered configuration auto-selects the default model from whichever key is set (priority: OpenAI → OpenRouter → Anthropic → Google → LiteLLM). Override with `HERMES_DEFAULT_MODEL`.
-
-The dashboard needs a login; hermes refuses to serve it on the network without one. Add a user name and a password to `.env`:
-
-```bash
-HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin
-HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=[YOUR-DASHBOARD-PASSWORD]
-```
-
-For production, give `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` instead of the password, made with `docker compose run --rm --entrypoint /opt/hermes/.venv/bin/python3 hermes-dashboard -c "from plugins.dashboard_auth.basic import hash_password; print(hash_password('…'))"`, and a fixed `HERMES_DASHBOARD_BASIC_AUTH_SECRET` so sessions survive a restart. In a swarm, give both as Docker secrets (see [Docker Secrets](#docker-secrets)).
-
-### 2. Start
-
-`npm start` runs the stack in the foreground and shows the logs as they arrive:
-
-```bash
-npm start
-```
-
-`npm run start:daemon` runs it in the background:
-
-```bash
-npm run start:daemon
-```
-
-Dashboard (web UI): `http://localhost:9119/`
-
-The gateway API/health endpoint (`http://hermes-gateway:8642/health`) is internal only — accessible within Docker but not published to the host.
-
-This setup is for local or trusted-network use only. Do not expose the dashboard port to the Internet without a TLS reverse proxy and authentication.
-
-## Full Configuration Guide
-
-### Automatic Secret Mapping
-
-The gateway entrypoint reads every file under `/run/secrets/` and exports it as an environment variable. Filename is uppercased, dashes replaced by underscores:
-
-| Docker secret name | Environment variable |
-|---|---|
-| `hermes_sandbox_ssh_private_key` | `HERMES_SANDBOX_SSH_PRIVATE_KEY` |
-| `openrouter_api_key` | `OPENROUTER_API_KEY` |
-| `telegram_bot_token` | `TELEGRAM_BOT_TOKEN` |
-| … | … |
-
-Any Docker Secret is automatically available — no explicit mapping required.
-
-### Core Variables
-
-| Variable | Required | Description |
-|---|---|---|
-| `HERMES_SANDBOX_SSH_PUBLIC_KEY` | **yes** | Ed25519 public key for sandbox SSH access |
-| `HERMES_SANDBOX_SSH_PRIVATE_KEY` | **yes** | Private key (`\n`-encoded), gateway → sandbox |
-
-### Dashboard Below a Base Path
-
-The dashboard serves at the root of its address, or below a path of its own such as `https://swarm-01/hermes/` when `HERMES_BASE_PATH` is set. The image itself serves everything below that path: the page, the assets, the plugins, every API call, the websockets and its redirects. The reverse proxy forwards the path unchanged, with no StripPrefix and no rewriting of pages or bundles.
-
-| Variable | Default | Description |
-|---|---|---|
-| `HERMES_BASE_PATH` | *(empty)* | Path below which the dashboard serves, such as `/hermes`; empty or `/` serves at the root. Set on the dashboard service |
-
-A swarm service below `/hermes` behind Traefik:
-
-```yaml
-services:
-  hermes-dashboard:
-    image: mwaeckerlin/hermes:dashboard
-    command: ["dashboard", "--host", "0.0.0.0"]
-    environment:
-      HERMES_HOME: /opt/data
-      HERMES_BASE_PATH: /hermes
-      HERMES_DASHBOARD_BASIC_AUTH_USERNAME: admin
-    secrets:
-      - hermes_dashboard_basic_auth_password_hash
-      - hermes_dashboard_basic_auth_secret
-    volumes:
-      - hermes-data:/opt/data
-    deploy:
-      labels:
-        traefik.enable: "true"
-        traefik.http.routers.hermes.rule: PathPrefix(`/hermes`)
-        traefik.http.services.hermes.loadbalancer.server.port: "9119"
-```
-
-The proxy routes the path and nothing else: no `stripprefix` middleware, no redirect of its own. The image answers the bare path `/hermes` with a redirect to `/hermes/`. A header `X-Forwarded-Prefix` that a client or a proxy sends is dropped, the image alone decides the prefix. A request outside the base path, which only reaches the dashboard's own port 9119, is served at the root as before, for the dashboard's own self-test and for clients inside the container.
-
-The start stops with a message that names the variable when `HERMES_BASE_PATH` is no path of letters, digits and `. _ ~ -` segments with a leading slash, such as `hermes`, `/a b` or `/x/../y`.
-
-### MCP GitHub Routing (Sandbox)
-
-| Variable | Required | Description |
-|---|---|---|
-| `MCP_GITHUB_URL` | no (compose default) | MCP GitHub endpoint used by sandboxed sessions. Default in this setup: `http://mcp-github:4000`. The sandbox entrypoint exports it to `/etc/environment`, so the non-root SSH user can read it. |
-
-### Development with OpenCode
-
-The agent hands every software development task to [OpenCode](https://opencode.ai), the coding agent, which the skill `opencode-delegation` tells it to use. OpenCode runs in two places:
-
-- **In the sandbox**, on the agent's own checkout, with the agent's tools and Docker. OpenCode comes with [mwaeckerlin/sandbox-base](https://github.com/mwaeckerlin/sandbox-base) and reaches the models of LiteLLM and the Hindsight memory banks through the service `hermes-opencode-gateway`, an instance of `mwaeckerlin/opencode:gateway`. The gateway holds the keys and adds them on the way, so the sandbox holds none. The agent runs `opencode run "<task>"` in the checkout; this is the default whenever `OPENCODE_GATEWAY_URL` is set.
-- **On the central OpenCode server** of the cluster, [mwaeckerlin/opencode](https://github.com/mwaeckerlin/opencode), in the server's own workspace, which the user follows in its web interface. The command `opencode-delegate "<task>"` sends the task to OpenCode's HTTP API, waits until OpenCode is done, and prints the answer into the conversation, with the session id for a follow-up (`--session <id>`). The agent takes this way when the user wants to follow or take over the work in the browser, or when no gateway is set. `opencode run --attach` reaches the server as well, but in OpenCode 1.18 it prints no answer without a terminal.
-
-| Variable | Required | Description |
-|---|---|---|
-| `OPENCODE_GATEWAY_URL` | no | Gateway of the OpenCode in the sandbox, `http://hermes-opencode-gateway:8080` in the compose file; set on the sandbox service, whose entrypoint exports it to `/etc/environment`; empty: no OpenCode in the sandbox |
-| `OPENCODE_MODELS` | no | Comma separated model names of LiteLLM for the OpenCode in the sandbox, the first is the default; set on the sandbox service |
-| `OPENCODE_SMALL_MODEL` | no | Model name of LiteLLM for small tasks of the OpenCode in the sandbox, such as session titles; set on the sandbox service; empty: OpenCode chooses |
-| `HINDSIGHT_SHARED_BANK` | no | Memory bank shared by all agents, MCP server `hindsight-shared` of the OpenCode in the sandbox; set on the sandbox service; empty: none |
-| `HINDSIGHT_OWN_BANK` | no | Memory bank of this agent, MCP server `hindsight-own` of the OpenCode in the sandbox; set on the sandbox service; empty: none |
-| `HERMES_OPENCODE_URL` | no | URL of the central OpenCode server (port 4096), e.g. `http://opencode-sandbox:4096`; set on the sandbox service, whose entrypoint exports it to `/etc/environment`; empty: no delegation |
-| `HERMES_OPENCODE_TIMEOUT` | no | Seconds `opencode-delegate` waits for OpenCode's answer before it gives up with a message (default `7200`); set on the sandbox service like the URL |
-
-The service `hermes-opencode-gateway` takes `LITELLM_URL` and `HINDSIGHT_URL` (defaults `http://litellm:4000` and `http://hindsight:8888`) and the key files `LITELLM_API_KEY_FILE` and `HINDSIGHT_API_KEY_FILE`, Docker secrets of its own; it shares the network `sandbox-opencode-gateway` with the sandbox and nothing else.
-
-The sandbox reaches the central server directly, so it shares a network with it, and nothing else of the stack needs to. OpenCode's optional password (`OPENCODE_SERVER_PASSWORD_FILE` on the server) never belongs into the sandbox, because the agent could read it there. Without a password, whoever reaches port 4096 controls OpenCode, so the network between the sandboxes and OpenCode is joined by nothing else. Where that network is not closed, put a proxy in front of OpenCode that adds the password as HTTP basic auth (user `opencode`), and point `HERMES_OPENCODE_URL` at the proxy.
-
-### LLM Providers
-
-All optional — configure one or more. If none is set the gateway exits with an error on startup.
-
-| Variable | Description |
-|---|---|
-| `OPENROUTER_API_KEY` | OpenRouter — access to 300+ models via one key. Auto-selects **`~moonshotai/kimi-latest`**. See note below. |
-| `ANTHROPIC_API_KEY` | Direct Anthropic (Claude) |
-| `OPENAI_API_KEY` | Direct OpenAI. Auto-selects **`gpt-4.6`**. Also used for Whisper/TTS if `VOICE_TOOLS_OPENAI_KEY` is unset |
-| `GOOGLE_API_KEY` / `GEMINI_API_KEY` | Google Gemini |
-| `LITELLM_BASE_URL` | LiteLLM proxy URL (OpenAI-compatible, e.g. `http://litellm:4000`) |
-| `LITELLM_API_KEY` | API key for the LiteLLM proxy (optional) |
-| `LITELLM_DEFAULT_MODEL` | Default model served by LiteLLM (default: `~moonshotai/kimi-latest`) |
-| `HERMES_DEFAULT_MODEL` | Override auto-selected default (e.g. `anthropic/claude-opus-4.6`) |
-
-`LITELLM_API_KEY` is optional; give a scoped LiteLLM key, ideally as the Docker secret `litellm_api_key`. The gateway sends it with every request, and it never reaches the agent (see [Secrets and the Agent](#secrets-and-the-agent)). Without it, hermes sends the fixed placeholder `Authorization: Bearer no-key-required`, for a LiteLLM that needs no key or a proxy in front of it that sets the header.
-
-> **OpenRouter — model ID naming**
->
-> Hermes routes OpenRouter requests by calling `https://openrouter.ai/api/v1`
-> directly. The `model` field in the request must be the **bare OpenRouter model
-> slug** — do **not** include an `openrouter/` prefix. OpenRouter rejects IDs
-> that include the routing prefix:
->
-> ```
-> HTTP 400: openrouter/openai/gpt-5 is not a valid model ID
-> ```
->
-> The rendered configuration auto-selects `~moonshotai/kimi-latest` when
-> `OPENROUTER_API_KEY` is set. To use a different model, override with
-> `HERMES_DEFAULT_MODEL=<openrouter-model-slug>` (e.g.
-> `anthropic/claude-3-opus`). Check <https://openrouter.ai/models> for the
-> exact model slugs.
-
-> **OpenAI — model ID**
->
-> When `OPENAI_API_KEY` is set, Hermes auto-selects **`gpt-4.6`** as the default
-> model. The OpenAI API key remains the token; `gpt-4.6` is the model ID sent to
-> the OpenAI API.
->
-> Override with `HERMES_DEFAULT_MODEL=<openai-model-id>` if the OpenAI account
-> should use a different model.
-
-### Hindsight Long-Term Memory
-
-[Hindsight](https://github.com/vectorize-io/hindsight) is a self-hosted agent memory. Its hermes memory provider is a plugin of the hermes-agent plugin catalog: on its first start with `HERMES_MEMORY_PROVIDER=hindsight` and an empty data volume, the gateway installs it into the volume with `hermes plugins install hindsight --yes-deps --enable`, at the commit the catalog pins, with its Python dependencies. That first start needs GitHub and PyPI; a failed install stops the start, because the agent would otherwise run without its memory. Hermes publishes the plugin only when `config.yaml` is unchanged since the install began, and the dashboard on the same volume rewrites it when it starts, so the gateway tries the install again, up to `HERMES_PLUGIN_INSTALL_ATTEMPTS` times (default 5), as hermes asks; a gateway restarted in the middle of the install starts it anew. Later starts use the plugin in the volume, also after an image update; `hermes plugins update hindsight` in the gateway brings it to the commit the catalog of the new image pins. With `HERMES_MEMORY_PROVIDER=hindsight` the agent recalls from and retains into its own memory bank on every turn and gets the tools `hindsight_retain`, `hindsight_recall` and `hindsight_reflect`. A second bank, shared with other agents, joins as an MCP server.
-
-| Variable | Default | Description |
-|---|---|---|
-| `HERMES_MEMORY_PROVIDER` | — | `hindsight` activates the provider |
-| `HERMES_PLUGIN_INSTALL_ATTEMPTS` | `5` | attempts of the first install of the Hindsight plugin; a number of 1 or more |
-| `HINDSIGHT_API_URL` | `http://localhost:8888` | Hindsight server, or the proxy in front of it |
-| `HINDSIGHT_MODE` | `local_external` | `local_external` for a self-hosted server; `cloud` for Hindsight Cloud |
-| `HINDSIGHT_BANK_ID` | `hermes` | The agent's own memory bank |
-| `HINDSIGHT_MEMORY_MODE` | `hybrid` | `hybrid` (automatic recall and retain plus tools), `context` (automatic only) or `tools` (tools only) |
-| `HINDSIGHT_BUDGET` | `mid` | Recall thoroughness: `low`, `mid`, `high` |
-| `HINDSIGHT_RETAIN_TAGS` | — | Tags on every retained memory, comma-separated |
-| `HINDSIGHT_RETAIN_SOURCE` | — | `metadata.source` on every retained memory |
-| `HINDSIGHT_TIMEOUT` | `120` | Seconds per request |
-| `HINDSIGHT_SHARED_MCP_URL` | — | MCP endpoint of the shared bank, `http://<server>:8888/mcp/<bank>/`; rendered into `mcp_servers` as `hindsight-shared`, beside the servers of `HERMES_MCP_SERVERS_YAML` |
-
-The gateway entrypoint writes these settings to `$HERMES_HOME/hindsight/config.json` on every start. The file never holds a key. The Hindsight key (the server's `HINDSIGHT_API_TENANT_API_KEY`) is optional: give it to the gateway as `HINDSIGHT_API_KEY`, ideally as the Docker secret `hindsight_api_key`, or put a proxy in front of the server that adds `Authorization: Bearer <key>`. Either way it never reaches the agent.
-
-### Messaging Channels
-
-Channels are enabled by setting the corresponding token. No explicit `enabled: true` needed.
-
-| Variable | Description |
-|---|---|
-| `TELEGRAM_BOT_TOKEN` | Telegram bot token (from @BotFather) |
-| `TELEGRAM_ALLOWED_USERS` | Comma-separated Telegram user IDs (default: open) |
-| `TELEGRAM_HOME_CHANNEL` | Default chat for cron job notifications |
-| `TELEGRAM_WEBHOOK_URL` | Switch to webhook mode (cloud deployments) |
-| `DISCORD_BOT_TOKEN` | Discord bot token |
-| `SLACK_BOT_TOKEN` | Slack bot OAuth token (`xoxb-…`) |
-| `SLACK_APP_TOKEN` | Slack app-level token for Socket Mode (`xapp-…`) |
-| `SLACK_ALLOWED_USERS` | Comma-separated Slack user IDs |
-| `WHATSAPP_ENABLED` | `true` to enable. Run `hermes whatsapp` to pair. |
-| `WHATSAPP_ALLOWED_USERS` | Comma-separated phone numbers |
-| `GATEWAY_ALLOW_ALL_USERS` | `true` (Hermes default) = anyone in your chat groups can use the bot; set to `false` and configure per-platform `*_ALLOWED_USERS` for production. |
-
-For Telegram bots created with @BotFather: if the bot should also work in group chats, run `/setprivacy` in BotFather and set the bot to `Disable`. Otherwise Telegram privacy mode will prevent the bot from seeing normal group messages.
-
-When a new user contacts the bot for the first time, they receive a random pairing code and are asked to pass it to the bot owner for approval. To approve (or revoke) users, open the **Dashboard → Pairing** tab at `http://localhost:9119/pairing`. The Pairing tab lists every pending request with platform, user and age and a one-click **Approve** button, and shows all approved users with **Revoke** buttons. Hermes never shows the code itself outside the chat, so the tab approves the request directly. No CLI required.
-
-### Command Approvals
-
-This deployment executes agent commands inside the isolated SSH sandbox. The sandbox has no gateway secrets, no LLM tokens, and no direct host filesystem access, so command approval prompts are disabled by default:
-
-```yaml
-approvals:
-  mode: off
-```
-
-Use `HERMES_APPROVALS_MODE=manual` or `HERMES_APPROVALS_MODE=smart` if you run a different deployment where terminal commands can affect trusted systems.
-
-### Tool API Keys
-
-| Variable | Description |
-|---|---|
-| `VOICE_TOOLS_OPENAI_KEY` | Whisper STT + OpenAI TTS. Defaults to `OPENAI_API_KEY` if unset. |
-| `GROQ_API_KEY` | Groq free-tier Whisper STT |
-| `EXA_API_KEY` | Exa web search |
-| `FIRECRAWL_API_KEY` | Firecrawl web scrape / crawl |
-| `PARALLEL_API_KEY` | Parallel web extract |
-| `TAVILY_API_KEY` | Tavily web search / extract |
-| `FAL_KEY` | fal.ai image generation |
-| `TOOL_GATEWAY_DOMAIN` | Custom/Nous Tool Gateway base domain (optional) |
-| `TOOL_GATEWAY_SCHEME` | Tool Gateway scheme, `https` by default upstream |
-| `TOOL_GATEWAY_USER_TOKEN` | Tool Gateway auth token for custom/self-hosted deployments |
-| `FIRECRAWL_GATEWAY_URL` | Firecrawl gateway endpoint override |
-| `NOUS_BASE_URL`, `NOUS_INFERENCE_BASE_URL`, `HERMES_PORTAL_BASE_URL` | Nous Portal/inference endpoint overrides |
-| `BROWSERBASE_API_KEY` | Browserbase cloud browser automation |
-| `BROWSERBASE_PROJECT_ID` | Browserbase project ID |
-| `ELEVENLABS_API_KEY` | ElevenLabs premium TTS |
-| `GITHUB_TOKEN` | GitHub token (Skills Hub + higher rate limits) |
-
-### Image Generation Configuration
-
-Direct fal.ai usage:
-
-```env
-FAL_KEY=...
-HERMES_IMAGE_GEN_MODEL=fal-ai/gpt-image-2
-HERMES_IMAGE_GEN_USE_GATEWAY=false
-```
-
-Nous Tool Gateway / custom gateway usage:
-
-```env
-HERMES_IMAGE_GEN_USE_GATEWAY=true
-HERMES_IMAGE_GEN_MODEL=fal-ai/gpt-image-2
-TOOL_GATEWAY_DOMAIN=nousresearch.com
-TOOL_GATEWAY_SCHEME=https
-TOOL_GATEWAY_USER_TOKEN=...
-```
-
-For complete control, override the rendered section directly:
-
-```env
-HERMES_IMAGE_GEN_YAML={"use_gateway":true,"model":"fal-ai/gpt-image-2"}
-```
-
-### Text-to-Speech Configuration
-
-Hermes can reply to voice messages with a synthesized voice. By default it uses **Microsoft TTS** — free, no API key required. When `ELEVENLABS_API_KEY` is set, ElevenLabs is selected automatically for higher-quality audio.
-
-Automatic language matching (`model_overrides.enabled: true`, the default) instructs the TTS provider to select a voice that matches the detected language of the text. German text gets a German voice, French text gets a French voice, etc.
-
-| Variable | Description |
-|---|---|
-| `HERMES_TTS_ENABLED` | `false` to disable voice replies to voice messages (default: `true`) |
-| `HERMES_TTS_PROVIDER` | TTS provider when no API key auto-selects one (default: `microsoft`) |
-| `HERMES_TTS_MODEL_OVERRIDES_ENABLED` | `false` to disable automatic language-matched voice selection (default: `true`) |
-| `HERMES_TTS_YAML` | Override the entire `tts:` section with a JSON/YAML string |
-
-The provider is selected automatically in this order:
-
-1. If `ELEVENLABS_API_KEY` is set → `elevenlabs`
-2. Otherwise → `microsoft` (free, no key needed)
-
-Override with `HERMES_TTS_PROVIDER` or use `HERMES_TTS_YAML` for full customization of the TTS section.
-
-### Vision Configuration
-
-Hermes uses a dedicated vision model to understand images sent in chat. Vision is configured under `auxiliary.vision` (not a top-level key). The provider and model are **auto-selected** based on whichever LLM API key is active:
-
-| Active key | Default vision provider & model |
-|---|---|
-| `OPENROUTER_API_KEY` | `openrouter` / `anthropic/claude-sonnet-4` |
-| `ANTHROPIC_API_KEY` | `anthropic` / `claude-sonnet-4-5` |
-| `GOOGLE_API_KEY` / `GEMINI_API_KEY` | `gemini` / `gemini-2.0-flash` |
-| `OPENAI_API_KEY` | `openai` / `gpt-4o` |
-| `LITELLM_BASE_URL` | LiteLLM proxy / `LITELLM_DEFAULT_MODEL` (or `gpt-4o`) |
-
-| Variable | Description |
-|---|---|
-| `HERMES_VISION_PROVIDER` | Override the auto-selected vision provider (`auxiliary.vision.provider`) |
-| `HERMES_VISION_MODEL` | Override the auto-selected vision model (`auxiliary.vision.model`) |
-| `HERMES_AUXILIARY_YAML` | Override the entire `auxiliary:` section (compression + vision + web_extract) |
-
-### Context Compression Model
-
-Hermes compresses a long conversation with an auxiliary model (`auxiliary.compression`). Its provider follows the active LLM key; `HERMES_COMPRESSION_MODEL` replaces the model and keeps the provider:
-
-| Active key | Provider | Default model |
-|---|---|---|
-| `OPENROUTER_API_KEY` | `main` (the main model's provider) | — (the main model) |
-| `ANTHROPIC_API_KEY` | `anthropic` | `claude-haiku-4-5` |
-| `GOOGLE_API_KEY` / `GEMINI_API_KEY` | `gemini` | `gemini-2.0-flash` |
-| `OPENAI_API_KEY` | `https://api.openai.com/v1` | `o4-mini` |
-| `LITELLM_BASE_URL` | LiteLLM proxy | `LITELLM_DEFAULT_MODEL` (or `gpt-4o-mini`) |
-| none of them | `auto` | — |
-
-| Variable | Description |
-|---|---|
-| `HERMES_COMPRESSION_MODEL` | Model of the context compression (`auxiliary.compression.model`); unset: the default of the table |
-
-### Web Search Backend
-
-Web tools auto-select a backend based on available API keys (priority: Firecrawl → Parallel → Tavily → Exa).
-
-| Variable | Description |
-|---|---|
-| `HERMES_WEB_BACKEND` | Force a specific backend: `firecrawl` \| `parallel` \| `tavily` \| `exa` |
-| `HERMES_WEB_YAML` | Override the entire `web:` section with a JSON/YAML string |
-| `FIRECRAWL_API_KEY` | Firecrawl API key (search + scrape + crawl) |
-| `PARALLEL_API_KEY` | Parallel API key (search + extract) |
-| `TAVILY_API_KEY` | Tavily API key (search + extract + crawl) |
-| `EXA_API_KEY` | Exa API key (search + extract) |
-
-### Browser Automation
-
-| Variable | Description |
-|---|---|
-| `HERMES_BROWSER_INACTIVITY_TIMEOUT` | Seconds before an idle browser session is auto-closed (default: `120`) |
-| `HERMES_BROWSER_COMMAND_TIMEOUT` | Timeout in seconds for browser commands (default: Hermes built-in) |
-| `HERMES_BROWSER_CDP_URL` | Attach to an existing Chrome via CDP URL instead of launching a headless browser |
-| `HERMES_BROWSER_YAML` | Override the entire `browser:` section with a JSON/YAML string |
-
-### Privacy — PII Redaction
-
-When `HERMES_PRIVACY_REDACT_PII=true`, the gateway hashes phone numbers, user IDs and chat IDs in the system prompt before sending context to the LLM.
-
-| Variable | Description |
-|---|---|
-| `HERMES_PRIVACY_REDACT_PII` | `true` to enable PII redaction (default: `false`) |
-| `HERMES_PRIVACY_YAML` | Override the entire `privacy:` section with a JSON/YAML string |
-
-### Human Delay
-
-Simulate human-like response pacing in messaging platforms.
-
-| Variable | Description |
-|---|---|
-| `HERMES_HUMAN_DELAY_MODE` | `off` (default) \| `natural` \| `custom` |
-| `HERMES_HUMAN_DELAY_MIN_MS` | Minimum delay in ms (custom mode, default: `800`) |
-| `HERMES_HUMAN_DELAY_MAX_MS` | Maximum delay in ms (custom mode, default: `2500`) |
-| `HERMES_HUMAN_DELAY_YAML` | Override the entire `human_delay:` section |
-
-### Prompt Caching
-
-Controls the Anthropic prompt cache TTL. Only affects Claude models via the Anthropic API or OpenRouter.
-
-| Variable | Description |
-|---|---|
-| `HERMES_PROMPT_CACHING_TTL` | Cache TTL: `5m` (default) or `1h` for long sessions with pauses |
-| `HERMES_PROMPT_CACHING_YAML` | Override the entire `prompt_caching:` section |
-
-### OpenRouter Provider Routing
-
-Controls how requests are routed across providers on OpenRouter. Only active when `OPENROUTER_API_KEY` is set.
-
-| Variable | Description |
-|---|---|
-| `HERMES_PROVIDER_ROUTING_SORT` | Sort strategy: `price` (default) \| `throughput` \| `latency` |
-| `HERMES_PROVIDER_ROUTING_YAML` | Full `provider_routing:` override (supports `sort`, `only`, `ignore`, `order`, etc.) |
-
-### Miscellaneous Settings
-
-| Variable | config.yaml key | Description |
-|---|---|---|
-| `HERMES_UNAUTHORIZED_DM_BEHAVIOR` | `unauthorized_dm_behavior` | `pair` (default — send pairing code) \| `ignore` |
-| `HERMES_TIMEZONE` | `timezone` | IANA timezone string (e.g. `Europe/Berlin`). Default: server-local time |
-| `HERMES_FILE_READ_MAX_CHARS` | `file_read_max_chars` | Max chars per `read_file` call. Hermes default: 100 000 |
-
-### config.yaml — Section-Level Overrides
-
-The gateway renders `files/config.yaml.j2` (Jinja2 template) into `/opt/data/config.yaml` on startup. Each top-level YAML section can be completely replaced by setting `HERMES_<SECTION>_YAML` to a JSON string (JSON is valid YAML):
-
-| Variable | config.yaml section |
-|---|---|
-| `HERMES_MODEL_YAML` | `model:` |
-| `HERMES_TERMINAL_YAML` | `terminal:` |
-| `HERMES_COMPRESSION_YAML` | `compression:` |
-| `HERMES_MEMORY_YAML` | `memory:` |
-| `HERMES_SESSION_RESET_YAML` | `session_reset:` |
-| `HERMES_STREAMING_YAML` | `streaming:` |
-| `HERMES_SKILLS_YAML` | `skills:` |
-| `HERMES_AGENT_YAML` | `agent:` |
-| `HERMES_PLATFORM_TOOLSETS_YAML` | `platform_toolsets:` |
-| `HERMES_STT_YAML` | `stt:` |
-| `HERMES_TTS_YAML` | `tts:` |
-| `HERMES_AUXILIARY_YAML` | `auxiliary:` (compression + vision + web_extract) |
-| `HERMES_TOOL_OUTPUT_YAML` | `tool_output:` |
-| `HERMES_WEB_YAML` | `web:` |
-| `HERMES_BROWSER_YAML` | `browser:` |
-| `HERMES_PRIVACY_YAML` | `privacy:` |
-| `HERMES_VOICE_YAML` | `voice:` |
-| `HERMES_HUMAN_DELAY_YAML` | `human_delay:` |
-| `HERMES_PROMPT_CACHING_YAML` | `prompt_caching:` |
-| `HERMES_PROVIDER_ROUTING_YAML` | `provider_routing:` |
-| `HERMES_CODE_EXECUTION_YAML` | `code_execution:` |
-| `HERMES_DELEGATION_YAML` | `delegation:` |
-| `HERMES_MCP_SERVERS_YAML` | `mcp_servers:` |
-| `HERMES_DISPLAY_YAML` | `display:` |
-
-Example — add an MCP server:
-
-The MCP server runs in a container of its own and is reached by its `url`:
-
-```bash
-HERMES_MCP_SERVERS_YAML='{"time":{"url":"http://mcp-time:8000/mcp"}}'
-```
-
-A server with `command` would run inside the gateway, with the gateway's secrets in its environment; the gateway refuses to start with one (see [Security Model](#security-model)).
-
-Example — restrict platform toolsets:
-
-```bash
-HERMES_PLATFORM_TOOLSETS_YAML='{"telegram":["web","terminal","file","skills","todo"]}'
-```
-
-### config.yaml — Individual Setting Overrides
-
-| Variable | config.yaml path | Default |
-|---|---|---|
-| `HERMES_DEFAULT_MODEL` | `model.default` | auto-selected |
-| `HERMES_MODEL_PROVIDER` | `model.provider` | `auto` |
-| `HERMES_MODEL_BASE_URL` | `model.base_url` | — |
-| `HERMES_MAX_TURNS` | `agent.max_turns` | `60` |
-| `HERMES_GATEWAY_TIMEOUT` | `agent.gateway_timeout` | — (unlimited) |
-| `HERMES_GATEWAY_TIMEOUT_WARNING` | `agent.gateway_timeout_warning` | — |
-| `HERMES_GATEWAY_DRAIN_TIMEOUT` | `agent.restart_drain_timeout` | — |
-| `HERMES_REASONING_EFFORT` | `agent.reasoning_effort` | `medium` |
-| `HERMES_AGENT_VERBOSE` | `agent.verbose` | `false` |
-| `HERMES_COMPRESSION_ENABLED` | `compression.enabled` | `true` |
-| `HERMES_COMPRESSION_THRESHOLD` | `compression.threshold` | `0.50` |
-| `HERMES_COMPRESSION_MODEL` | `auxiliary.compression.model` | per provider (see [Context Compression Model](#context-compression-model)) |
-| `HERMES_MEMORY_ENABLED` | `memory.memory_enabled` | `true` |
-| `HERMES_USER_PROFILE_ENABLED` | `memory.user_profile_enabled` | `true` |
-| `HERMES_SESSION_RESET_MODE` | `session_reset.mode` | `both` |
-| `HERMES_SESSION_RESET_IDLE_MINUTES` | `session_reset.idle_minutes` | `1440` |
-| `HERMES_GROUP_SESSIONS_PER_USER` | `group_sessions_per_user` | `true` |
-| `HERMES_STREAMING_ENABLED` | `streaming.enabled` | `false` |
-| `HERMES_SKILLS_NUDGE_INTERVAL` | `skills.creation_nudge_interval` | `15` |
-| `HERMES_STT_ENABLED` | `stt.enabled` | `true` |
-| `HERMES_TTS_ENABLED` | `tts.enabled` | `true` |
-| `HERMES_TTS_PROVIDER` | `tts.provider` | `microsoft` (or `elevenlabs` if key set) |
-| `HERMES_TTS_MODEL_OVERRIDES_ENABLED` | `tts.model_overrides.enabled` | `true` |
-| `HERMES_VISION_PROVIDER` | `auxiliary.vision.provider` | auto-selected from active LLM provider |
-| `HERMES_VISION_MODEL` | `auxiliary.vision.model` | auto-selected per provider (see Vision section) |
-| `HERMES_WEB_EXTRACT_PROVIDER` | `auxiliary.web_extract.provider` | `auto` |
-| `HERMES_WEB_EXTRACT_MODEL` | `auxiliary.web_extract.model` | — |
-| `HERMES_FILE_READ_MAX_CHARS` | `file_read_max_chars` | — (Hermes default: 100 000) |
-| `HERMES_TOOL_OUTPUT_MAX_BYTES` | `tool_output.max_bytes` | — (Hermes default: 50 000) |
-| `HERMES_TOOL_OUTPUT_MAX_LINES` | `tool_output.max_lines` | — (Hermes default: 2000) |
-| `HERMES_TOOL_OUTPUT_MAX_LINE_LENGTH` | `tool_output.max_line_length` | — (Hermes default: 2000) |
-| `HERMES_WEB_BACKEND` | `web.backend` | auto-detected from API keys |
-| `HERMES_BROWSER_INACTIVITY_TIMEOUT` | `browser.inactivity_timeout` | `120` |
-| `HERMES_BROWSER_COMMAND_TIMEOUT` | `browser.command_timeout` | — |
-| `HERMES_BROWSER_CDP_URL` | `browser.cdp_url` | — |
-| `HERMES_PRIVACY_REDACT_PII` | `privacy.redact_pii` | `false` |
-| `HERMES_VOICE_AUTO_TTS` | `voice.auto_tts` | `false` |
-| `HERMES_VOICE_MAX_RECORDING_SECONDS` | `voice.max_recording_seconds` | `120` |
-| `HERMES_HUMAN_DELAY_MODE` | `human_delay.mode` | — (`off`) |
-| `HERMES_HUMAN_DELAY_MIN_MS` | `human_delay.min_ms` | `800` |
-| `HERMES_HUMAN_DELAY_MAX_MS` | `human_delay.max_ms` | `2500` |
-| `HERMES_PROMPT_CACHING_TTL` | `prompt_caching.cache_ttl` | — (`5m`) |
-| `HERMES_PROVIDER_ROUTING_SORT` | `provider_routing.sort` | — (`price`) |
-| `HERMES_UNAUTHORIZED_DM_BEHAVIOR` | `unauthorized_dm_behavior` | — (`pair`) |
-| `HERMES_TIMEZONE` | `timezone` | — (server-local) |
-| `HERMES_DISPLAY_TOOL_PROGRESS` | `display.tool_progress` | `all` |
-| `HERMES_DISPLAY_COMPACT` | `display.compact` | `false` |
-| `HERMES_DISPLAY_SKIN` | `display.skin` | `default` |
-
-### Config Persistence
-
-`config.yaml` is stored in the `hermes-data` Docker volume (`/opt/data`). On every start the gateway renders it from the template and the environment and writes it to the volume, so a setting is changed by setting its `HERMES_*` variable (see [Individual Setting Overrides](#configyaml--individual-setting-overrides)) or a whole section with `HERMES_<SECTION>_YAML` (see [Section-Level Overrides](#configyaml--section-level-overrides)) and restarting the gateway. The template defaults, such as disabled command approvals, stay in sync with the image the same way.
-
-`OVERWRITE_CONFIG=false` keeps the `config.yaml` that is already in the volume and renders it only when the volume holds none; the rendered file then still lies beside it as `config.yaml.rendered`:
-
-```bash
-OVERWRITE_CONFIG=false npm start
-```
-
-## Docker-in-Docker
-
-The `hermes-dind` service provides an isolated Docker daemon for the sandbox. `DOCKER_HOST=tcp://hermes-dind:2375` is already configured in the sandbox container. To disable DinD, comment out the `hermes-dind` service and remove the `DOCKER_HOST` environment variable and the `depends_on` entry from the sandbox service.
-
-DinD is needed where Hermes builds, runs and tests containerized applications for developers and DevOps engineers. For general use (writing, research, scripting), it is not needed.
-
-The AI has full control of the DinD daemon. It can destroy all images/containers or exhaust disk space on the `hermes-docker` volume. DinD is isolated from the host Docker daemon and runs rootless, but within its own daemon the AI has unrestricted access. Enable only if you accept that risk.
-
-### DinD in Docker Swarm
-
-Docker Swarm does not support `privileged: true` in stack deploy files. Docker-in-Docker is therefore not supported in Swarm mode.
-
-## Production Checklist
-
-- [ ] All secrets via `docker secret`, not environment variables
-- [ ] Encrypted overlay networks (uncomment `driver_opts: encrypted: "true"` in `docker-compose.yml`)
-- [ ] Port 9119 (dashboard) behind TLS reverse proxy with authentication — or not exposed publicly (not needed when using only chat platforms)
-- [ ] `GATEWAY_ALLOW_ALL_USERS=false` with explicit `TELEGRAM_ALLOWED_USERS`/`DISCORD_*` allowlists (Hermes default is `true` — open access)
-- [ ] Firewall restricts access to the dashboard port
-
-## Development
-
-```bash
-npm run build      # docker compose build of all images
-npm test           # builds the images, then runs the whole suite
-npm run build:doc  # regenerate the diagrams in doc/ from this README
-```
-
-`npm test` runs the register guard (`tests/docs-contract.sh`), the frontend tests of the TODO and pairing plugins, the Python tests inside an image built from the gateway image (`test/docker-compose.yml`: config rendering, TODO storage and API, pairing API, a LiteLLM request without a key, the base path parsing, routing and hook), the Hindsight memory end to end against a real Hindsight server, once behind a key-adding proxy and once with the key in the gateway (`tests/run-e2e.sh`), the dashboard below `/hermes` behind Traefik without StripPrefix and the same image at the root, on a network without internet access, with Chromium signing in and checking that every request of the page stays below `/hermes` (`tests/run-base-path.sh`), the isolation end to end that lets the real agent search for planted secrets (`tests/run-isolation.sh`), the OpenCode delegation (`tests/opencode-delegation.sh`), OpenCode in the sandbox through its gateway (`tests/opencode-local.sh`), and the compose wiring contract (`tests/compose-contract.sh`). Every test runs against the built images, so `npm test` builds them first.
-
-The Hindsight server of the end-to-end test logs one warning that belongs to its own image: its reranker model `cross-encoder/ms-marco-MiniLM-L-6-v2` ships misaligned tensors, which Hindsight copies out of memory-mapped storage at start so its scores stay correct. Nothing in this repository causes or can remove it. The dashboard's own init, s6, logs `s6-rc: warning: service s6rc-oneshot-runner is marked as essential, not stopping it` whenever its container stops, which the isolation test does once to restart the dashboard and once at the end. Every other warning fails the run.
-
-### Security Workarounds
-
-None. Every Python package of the images resolves under hermes' 14-day release quarantine (`exclude-newer` in the hermes-agent `pyproject.toml`). A workaround carries the marker `SECURITY-WORKAROUND` and a review date at its place, listed here, and `tests/docs-contract.sh` turns red once the date has passed.
-
-### Images and Tags
-
-The stack builds three images, `mwaeckerlin/hermes:gateway`, `mwaeckerlin/hermes:dashboard` and `mwaeckerlin/hermes:sandbox`. The GitHub workflow `.github/workflows/docker.yml` calls the shared workflow of [mwaeckerlin/scratch](https://github.com/mwaeckerlin/scratch) on every push to `master` and every Monday: it builds each image natively for amd64 and arm64, runs `npm test`, and publishes one multi-platform image per tag. Every image is published under its tag, its tag with the build date, its tag with the version, and its tag with version and date. The gateway at version 1.0.2, built on 26 September 2026, carries these tags:
-
-| Tag | Moves |
-| --- | --- |
-| `gateway` | with every build |
-| `gateway-20260926` | never, one per build day |
-| `gateway-1.0.2` | with every build of that version |
-| `gateway-1.0.2-20260926` | never |
-
-The version is the one in `package.json`. The repository needs the secret `DOCKERHUB_TOKEN`, a Docker Hub access token with read and write.
-
-## Internals
-
-### Base Path Mechanism
-
-Upstream already serves the dashboard below a path when a proxy strips that path and names it in the header `X-Forwarded-Prefix`: the server writes the prefix into the page as `window.__HERMES_BASE_PATH__`, into the asset URLs of the page and the stylesheets, into the login page, the cookie paths and its redirects, and the browser bundle builds every API call, websocket, plugin URL and route from it. The image takes the place of that proxy, and changes one line of the bundle:
-
-- **Hook** (`files/base-path/hermes_base_path.py`): the file `hermes-base-path.pth` in the site-packages of the hermes virtualenv calls `install()` at the start of every Python process of the virtualenv. Without `HERMES_BASE_PATH` it returns at once. With it, it waits for the import of `uvicorn.config` and wraps `Config.load`, which resolves the application uvicorn serves, so the dashboard's server serves through `BasePathApp`; a wrong value stops the start there with the message.
-- **Requests** (`BasePathApp`, an ASGI application): every HTTP request and websocket below the base path reaches the dashboard without the base path and with `X-Forwarded-Prefix` set to it; the client's own header of that name is dropped. A root-absolute `Location`, or one on the host of the request, that does not lie below the base path gets it in front. The bare path is answered with a redirect to its slash form. Requests outside the base path reach the dashboard unchanged.
-- **Preload helper** (the dashboard bundle in `$HERMES_WEB_DIST/assets`): upstream builds its bundle with Vite for the base `/`. A page the dashboard loads on demand, such as Pairing, is imported relative to its chunk and lands below the base path, but Vite's preload helper first preloads the page and its dependencies from `"/" + file`, its `assetsURL` function, which `X-Forwarded-Prefix` does not reach. The build replaces that function with one that puts `window.__HERMES_BASE_PATH__`, the prefix the page carries, in front; at the root that value is empty and the URLs stay as before.
-- **Build check** (`files/base-path/install-hook.py`, run by `Dockerfile.dashboard`): counts the texts of upstream the mechanism relies on, the reading of `X-Forwarded-Prefix` and the prefix written into the page and into the login redirect, and stops the build with the file and the text when upstream changed them. It patches the preload helper only when the scripts of the bundle carry it exactly once, and otherwise stops the build with the count and the files. It then installs the `.pth` file and starts a fresh Python of the virtualenv once with and once without `HERMES_BASE_PATH`, to check that uvicorn serves through `BasePathApp` in the first case only.
+The [MIT licence](LICENSE) covers this repository. The images also include upstream software under its respective licences.

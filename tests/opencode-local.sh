@@ -13,11 +13,13 @@
 #     configuration, not in a file
 #
 # The model is the recording OpenAI-compatible endpoint of tests/openai-stub.cjs,
-# which answers "pong". Needs the built sandbox image (`npm run build`).
+# which answers "pong". Needs the sandbox image of this checkout (`npm run build:check`).
 # Usage: tests/opencode-local.sh
 
 set -uo pipefail
 cd "$(dirname "$0")"
+source stack.sh
+stack_use hermes-opencode-local
 
 export HERMES_OPENCODE_LOCAL_KEY="hermes-opencode-local-key-of-the-test-stack"
 COMPOSE=(docker compose -f opencode-local.yml)
@@ -28,9 +30,8 @@ declare -a FAILED_NAMES
 _pass() { PASS=$((PASS + 1)); echo "  PASS  $1"; }
 _fail() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); echo "  FAIL  $1: $2"; }
 
-cleanup() { "${COMPOSE[@]}" down -v --remove-orphans > /dev/null 2>&1; }
-trap cleanup EXIT
-cleanup
+stack_down > /dev/null || exit 1
+trap 'stack_exit $?' EXIT
 
 # as_agent <command>: a shell of the agent's user with the variables an SSH
 # session gets from /etc/environment

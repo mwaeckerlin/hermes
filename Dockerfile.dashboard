@@ -12,7 +12,14 @@ RUN npm ci
 COPY --chown=${BUILD_USER} files/todo-plugin/src ./src
 RUN npm run build
 
-# Stage 3: final dashboard image. It keeps the user of the upstream image: its
+# Stage 3: build the subscriptions plugin frontend
+FROM mwaeckerlin/nodejs-build AS subscriptions-plugin-builder
+COPY --chown=${BUILD_USER} files/subscriptions-plugin/package.json files/subscriptions-plugin/package-lock.json ./
+RUN npm ci
+COPY --chown=${BUILD_USER} files/subscriptions-plugin/src ./src
+RUN npm run build
+
+# Stage 4: final dashboard image. It keeps the user of the upstream image: its
 # s6 init starts as root and drops to the hermes user itself, and it dies on
 # «mkdir /run/s6: Permission denied» when the image starts as hermes.
 FROM nousresearch/hermes-agent:latest
@@ -23,6 +30,14 @@ COPY --chown=hermes:hermes files/todo-plugin/manifest.json /opt/hermes/plugins/t
 COPY --chown=hermes:hermes files/todo-plugin/api.py /opt/hermes/plugins/todo/dashboard/api.py
 COPY --chown=hermes:hermes files/todo-plugin/storage.py /opt/hermes/plugins/todo/dashboard/storage.py
 COPY --chown=hermes:hermes --from=todo-plugin-builder /app/dist/index.js /opt/hermes/plugins/todo/dashboard/dist/index.js
+COPY --chown=hermes:hermes files/subscriptions-plugin/manifest.json /opt/hermes/plugins/subscriptions/dashboard/manifest.json
+COPY --chown=hermes:hermes files/subscriptions-plugin/api.py /opt/hermes/plugins/subscriptions/dashboard/api.py
+COPY --chown=hermes:hermes files/subscriptions-plugin/style.css /opt/hermes/plugins/subscriptions/dashboard/dist/style.css
+COPY --chown=hermes:hermes --from=subscriptions-plugin-builder /app/dist/index.js /opt/hermes/plugins/subscriptions/dashboard/dist/index.js
+# LITELLM_SUBSCRIPTION_LOGIN_URL: a malformed value stops the start of the
+# dashboard; the build proves it with a fresh python of the virtualenv
+COPY files/subscription-login/hermes_subscription_login_url.py files/subscription-login/install.py /opt/hermes-subscription-login/
+RUN /opt/hermes/.venv/bin/python3 /opt/hermes-subscription-login/install.py /opt/hermes-subscription-login --start-check
 # Docker secrets become the dashboard's variables before it starts, so the
 # login can come from secrets without a wrapper in front of s6
 COPY --chmod=0755 files/dashboard-secrets.sh /etc/cont-init.d/03-docker-secrets

@@ -46,7 +46,7 @@ function PairingPage() {
         body: JSON.stringify({ platform, request_id: requestId }),
       })
         .then((r) => {
-          if (!r.ok) setError(r.error || "Failed to approve");
+          if (!r.ok) setError(r.error || "Could not approve this pairing request.");
           else load();
         })
         .catch((e) => setError(String(e)))

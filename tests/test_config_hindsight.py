@@ -103,6 +103,46 @@ def test_hindsight_settings_from_environment(tmp_path):
     assert settings["retain_tags"] == "hermes,agent"
 
 
+def test_hindsight_retain_source_from_environment(tmp_path):
+    assert json.loads(render(HINDSIGHT, tmp_path))["retain_source"] == ""
+
+    settings = json.loads(render(HINDSIGHT, tmp_path, HINDSIGHT_RETAIN_SOURCE="hermes-gateway"))
+
+    assert settings["retain_source"] == "hermes-gateway"
+
+
+def test_hindsight_cloud_mode_from_environment(tmp_path):
+    # without an address, the plugin's own cloud server (_DEFAULT_API_URL of its settings.py)
+    text = render(HINDSIGHT, tmp_path, HINDSIGHT_MODE="cloud", HINDSIGHT_API_KEY="cloud-secret-123")
+    settings = json.loads(text)
+
+    assert settings["mode"] == "cloud"
+    assert settings["api_url"] == "https://api.hindsight.vectorize.io"
+    # the plugin takes the key of cloud mode from HINDSIGHT_API_KEY of the gateway's environment
+    assert "cloud-secret-123" not in text
+    assert "apiKey" not in settings and "api_key" not in settings
+
+    settings = json.loads(render(HINDSIGHT, tmp_path, HINDSIGHT_MODE="cloud",
+                                 HINDSIGHT_API_URL="https://hindsight.example.org"))
+
+    assert settings["api_url"] == "https://hindsight.example.org"
+
+
+def test_hindsight_local_modes_default_to_localhost(tmp_path):
+    for mode in ("local_external", "local_embedded"):
+        settings = json.loads(render(HINDSIGHT, tmp_path, HINDSIGHT_MODE=mode))
+
+        assert settings["api_url"] == "http://localhost:8888", mode
+
+
+def test_hindsight_retains_turns_automatically_except_in_tools_mode(tmp_path):
+    assert json.loads(render(HINDSIGHT, tmp_path))["auto_retain"] is True
+    for mode, retains in (("hybrid", True), ("context", True), ("tools", False)):
+        settings = json.loads(render(HINDSIGHT, tmp_path, HINDSIGHT_MEMORY_MODE=mode))
+
+        assert settings["auto_retain"] is retains, mode
+
+
 def test_hindsight_settings_never_hold_a_key(tmp_path):
     text = render(HINDSIGHT, tmp_path, HINDSIGHT_API_KEY="secret-value-123")
 

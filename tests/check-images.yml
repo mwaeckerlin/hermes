@@ -1,0 +1,10 @@
+# Override of docker-compose.yml for `npm run build:check`: the three product
+# images are built under the tags of this checkout (tests/stack.sh), which the
+# test stacks use. The build for the publication stays `npm run build`.
+services:
+  hermes-gateway:
+    image: ${HERMES_GATEWAY_IMAGE:?build through npm run build:check}
+  hermes-dashboard:
+    image: ${HERMES_DASHBOARD_IMAGE:?build through npm run build:check}
+  hermes-sandbox:
+    image: ${HERMES_SANDBOX_IMAGE:?build through npm run build:check}

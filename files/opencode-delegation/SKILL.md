@@ -1,11 +1,11 @@
 ---
 name: opencode-delegation
-description: Use this skill for every software development task — writing, changing, fixing, reviewing or testing code in a repository. Hand the task to OpenCode, in your own sandbox or on the central OpenCode server, instead of editing code yourself.
+description: Use this skill for every software development task, including writing, changing, fixing, reviewing or testing repository code. Delegate the task to OpenCode in your sandbox or on the central server; leave code edits to OpenCode.
 ---
 
 # Development with OpenCode
 
-Software development is done by OpenCode, the coding agent, which is tuned for it. You hand the task over, wait for the result, and report it. OpenCode runs in two places, and the choice below decides which one takes a task.
+Delegate software development to OpenCode, wait for its result and report it. The choice below determines whether it runs in your sandbox or on the central server.
 
 ## When
 
@@ -22,9 +22,9 @@ echo "HERMES_OPENCODE_URL=${HERMES_OPENCODE_URL}"
 
 `OPENCODE_GATEWAY_URL` set: OpenCode runs here, in your sandbox. `HERMES_OPENCODE_URL` set: the central OpenCode server takes tasks. Both empty: tell the user that development with OpenCode is not set up, and do the task only if the user asks you to do it yourself.
 
-## Which one
+## Execution location
 
-- **In your sandbox** (the default, whenever `OPENCODE_GATEWAY_URL` is set): the task works on a checkout in your sandbox, with your tools and your Docker, and the result stays in your workspace.
+- **In your sandbox** (the default, whenever `OPENCODE_GATEWAY_URL` is set): OpenCode works on a checkout in your sandbox with your tools and Docker. The result stays in your workspace.
 - **On the central server** (when the user wants to follow or take over the work in the browser, or when `OPENCODE_GATEWAY_URL` is empty): the task runs in the workspace of the server, which the user sees in its web interface; your sandbox files are not visible there.
 
 ## In your sandbox

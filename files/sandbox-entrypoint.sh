@@ -29,9 +29,30 @@ if [ -n "${DOCKER_HOST:-}" ]; then
   echo "==== Enabling Docker Host ===="
   echo "DOCKER_HOST=${DOCKER_HOST}" >> /etc/environment
 fi
+# the address of an MCP server reaches every shell of the agent, so it holds
+# no credential: the server holds the token
+for name in MCP_GITHUB_URL MCP_GITEA_URL MCP_GITLAB_URL; do
+  case "${!name:-}" in
+    ""|http://[!@/]*|https://[!@/]*)
+      case "${!name:-}" in
+        *://*@*) ;;
+        *) continue ;;
+      esac ;;
+  esac
+  echo "ERROR: ${name} must be an http:// or https:// address without a user or a password, such as http://mcp-gitea:4000; the MCP server holds the token, the sandbox none" >&2
+  exit 1
+done
 if [ -n "${MCP_GITHUB_URL:-}" ]; then
   echo "==== Setting MCP GitHub URL ===="
   echo "MCP_GITHUB_URL=${MCP_GITHUB_URL}" >> /etc/environment
+fi
+if [ -n "${MCP_GITEA_URL:-}" ]; then
+  echo "==== Setting MCP Gitea URL ===="
+  echo "MCP_GITEA_URL=${MCP_GITEA_URL}" >> /etc/environment
+fi
+if [ -n "${MCP_GITLAB_URL:-}" ]; then
+  echo "==== Setting MCP GitLab URL ===="
+  echo "MCP_GITLAB_URL=${MCP_GITLAB_URL}" >> /etc/environment
 fi
 if [ -n "${HERMES_OPENCODE_URL:-}" ]; then
   echo "==== Setting OpenCode URL ===="

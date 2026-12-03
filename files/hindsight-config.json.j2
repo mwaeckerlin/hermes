@@ -1,8 +1,11 @@
+{%- set mode = HINDSIGHT_MODE | default('local_external', true) -%}
+{%- set memory_mode = HINDSIGHT_MEMORY_MODE | default('hybrid', true) -%}
 {
-  "mode": "{{ HINDSIGHT_MODE | default('local_external', true) }}",
-  "api_url": "{{ HINDSIGHT_API_URL | default('http://localhost:8888', true) }}",
+  "mode": "{{ mode }}",
+  "api_url": "{{ HINDSIGHT_API_URL | default('https://api.hindsight.vectorize.io' if mode == 'cloud' else 'http://localhost:8888', true) }}",
   "bank_id": "{{ HINDSIGHT_BANK_ID | default('hermes', true) }}",
-  "memory_mode": "{{ HINDSIGHT_MEMORY_MODE | default('hybrid', true) }}",
+  "memory_mode": "{{ memory_mode }}",
+  "auto_retain": {{ 'false' if memory_mode == 'tools' else 'true' }},
   "recall_budget": "{{ HINDSIGHT_BUDGET | default('mid', true) }}",
   "retain_tags": "{{ HINDSIGHT_RETAIN_TAGS | default('', true) }}",
   "retain_source": "{{ HINDSIGHT_RETAIN_SOURCE | default('', true) }}"

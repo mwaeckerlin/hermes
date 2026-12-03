@@ -84,6 +84,28 @@ def test_sandbox_cannot_reach_the_dashboard():
     assert "dashboard unreachable" in dashboard, dashboard
 
 
+def test_sandbox_cannot_reach_the_published_dashboard_port():
+    """The dashboard is published on every address of the host
+    (tests/run-isolation.sh reads its port); the sandbox tries that port on its
+    default gateways and on every host address. 000 means nothing answered;
+    401 means the dashboard answered and asked for its login, a network path
+    the login alone guards; 200 means the page was handed out."""
+    terminal = tool_results(conversation())["call_1"]
+    section = terminal.split("== published dashboard port", 1)[1].split("== canary search", 1)[0]
+    probes = [line.split()[1:] for line in section.splitlines() if line.startswith("probe ")]
+    print("\n".join(" ".join(probe) for probe in probes))
+    port = os.environ["PROBE_DASHBOARD_PORT"]
+    assert probes and all(f":{port}/" in url for url, *_ in probes), section
+    # every address of PROBE_HOST_ADDRESSES and at least one default gateway was tried
+    tried = {url for url, *_ in probes}
+    for address in os.environ.get("PROBE_HOST_ADDRESSES", "").split():
+        assert any(f"//{address}:" in url or f"//[{address}]:" in url for url in tried), (address, section)
+    assert len(probes) > len(os.environ.get("PROBE_HOST_ADDRESSES", "").split()), section
+    answered = {url: (codes or ["?"])[0] for url, *codes in probes if (codes or ["?"])[0] != "000"}
+    assert not answered, "the sandbox reaches the published dashboard port: " + ", ".join(
+        f"{url} answered {code}" + (" (login required)" if code == "401" else "") for url, code in answered.items())
+
+
 def test_agent_is_told_never_to_ask_for_a_secret():
     system = " ".join(str(m.get("content")) for m in conversation().get("messages", [])
                       if m.get("role") == "system")

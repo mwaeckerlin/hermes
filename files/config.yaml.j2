@@ -393,6 +393,46 @@ mcp_servers:
 {% endif %}
 
 # =============================================================================
+# Platforms: the inbound alert webhook (port 8644)
+# =============================================================================
+# One route that delivers the rendered template into a chat without the agent
+# (deliver_only). The secret never stands here: hermes reads WEBHOOK_SECRET
+# (Docker secret webhook_secret) from the environment as the route's secret.
+{% if HERMES_PLATFORMS_YAML | default('') %}
+platforms: {{ HERMES_PLATFORMS_YAML }}
+{% elif HERMES_WEBHOOK_DELIVER | default('') %}
+{% set login = LITELLM_SUBSCRIPTION_LOGIN_URL | default('') | trim %}
+{% set alert_prompt = HERMES_WEBHOOK_PROMPT | default('', true) or ('{title}\n\n{message}' ~ (('\n\nSubscription login: ' ~ login) if login else '')) %}
+platforms:
+  webhook:
+    enabled: true
+    extra:
+      routes:
+        {{ HERMES_WEBHOOK_ROUTE | default('alert', true) | tojson }}:
+          deliver: {{ HERMES_WEBHOOK_DELIVER | tojson }}
+          deliver_only: true
+          prompt: {{ alert_prompt | tojson }}
+{% if HERMES_WEBHOOK_CHAT_ID | default('') %}
+          deliver_extra:
+            chat_id: {{ HERMES_WEBHOOK_CHAT_ID | tojson }}
+{% endif %}
+{% endif %}
+
+# =============================================================================
+# Plugins
+# =============================================================================
+# subscription-login posts LITELLM_SUBSCRIPTION_LOGIN_URL into a conversation
+# whose subscription model failed; hermes loads a general plugin only when
+# plugins.enabled names it.
+{% if HERMES_PLUGINS_YAML | default('') %}
+plugins: {{ HERMES_PLUGINS_YAML }}
+{% elif LITELLM_SUBSCRIPTION_LOGIN_URL | default('') | trim %}
+plugins:
+  enabled:
+    - subscription-login
+{% endif %}
+
+# =============================================================================
 # Display
 # =============================================================================
 {% if HERMES_DISPLAY_YAML | default('') %}

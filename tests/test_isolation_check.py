@@ -1,10 +1,13 @@
 """The gateway refuses a configuration that would hand a secret to the agent:
 variables or files passed into the sandbox, or an MCP server run inside the
-gateway. The check and the template are the ones the gateway image ships."""
+gateway, and its configuration keeps local code execution in the gateway off.
+The check and the template are the ones the gateway image ships."""
 
 import os
 import subprocess
 from pathlib import Path
+
+from ruamel.yaml import YAML
 
 ROOT = Path(__file__).resolve().parents[1]
 RENDER = ROOT / "files" / "render-config.py"
@@ -12,13 +15,18 @@ CONFIG = ROOT / "files" / "config.yaml.j2"
 CHECK = ROOT / "files" / "check-isolation.py"
 
 
-def check(tmp_path, **extra_env):
+def render(tmp_path, **extra_env):
     config = tmp_path / "config.yaml"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HERMES_", "HINDSIGHT_", "LITELLM_"))}
     env.update({"TERMINAL_SSH_KEY": "/run/hermes-ssh/hermes-sandbox", "HERMES_DEFAULT_MODEL": "test/model"})
     env.update(extra_env)
     subprocess.run([os.sys.executable, str(RENDER), str(CONFIG), str(config)],
                    check=True, cwd=ROOT, env=env, capture_output=True, text=True)
+    return config
+
+
+def check(tmp_path, **extra_env):
+    config = render(tmp_path, **extra_env)
     return subprocess.run([os.sys.executable, str(CHECK), str(config)], capture_output=True, text=True)
 
 
@@ -48,6 +56,15 @@ def test_credential_files_are_refused(tmp_path):
 
     assert result.returncode == 1
     assert "terminal.credential_files" in result.stderr
+
+
+def test_code_execution_stays_disabled_whatever_the_environment(tmp_path):
+    config = render(tmp_path, HERMES_CODE_EXECUTION_ENABLED="true", HERMES_CODE_EXECUTION_TIMEOUT="60")
+
+    code_execution = YAML(typ="safe").load(config.read_text())["code_execution"]
+
+    assert code_execution["enabled"] is False
+    assert code_execution["timeout"] == 60
 
 
 def test_local_mcp_server_is_refused(tmp_path):

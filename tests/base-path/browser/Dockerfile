@@ -1,10 +1,12 @@
-# pytest with Playwright and Chromium, run as an unprivileged user
+# pytest with Playwright, Chromium and Firefox, run as an unprivileged user
 FROM python:slim
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
 WORKDIR /tests
+# the Node.js driver of Playwright needs libatomic, which python:slim no longer carries
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-RUN playwright install --with-deps chromium
+RUN playwright install --with-deps chromium firefox
 RUN useradd --create-home tester
 COPY conftest.py test_*.py ./
 USER tester

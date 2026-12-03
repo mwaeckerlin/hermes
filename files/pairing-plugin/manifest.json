@@ -1,7 +1,7 @@
 {
   "name": "pairing",
   "label": "Pairing",
-  "description": "Approve or revoke user pairing requests for messaging platforms (Telegram, Discord, Slack, WhatsApp)",
+  "description": "Approve user pairing requests or revoke access for Telegram, Discord, Slack and WhatsApp",
   "icon": "Shield",
   "version": "1.0.0",
   "tab": {

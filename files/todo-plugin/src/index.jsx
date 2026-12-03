@@ -127,7 +127,7 @@ function TodoPage() {
       {error && <Alert>{error}</Alert>}
 
       <Card>
-        <CardHeader><CardTitle>Add TODO</CardTitle></CardHeader>
+        <CardHeader><CardTitle>Add task</CardTitle></CardHeader>
         <CardContent>
           <Input value={title} placeholder="Task title" onChange={(e) => setTitle(e.target.value)} />
           <Textarea value={notes} placeholder="Optional notes" onChange={(e) => setNotes(e.target.value)} />
@@ -164,7 +164,7 @@ function TodoColumn({ status, items, updateTodo, deleteTodo, cancelTodo, rejectT
       </CardHeader>
       <CardContent>
         {items.length === 0 ? (
-          <p style={{ fontSize: "0.875rem", opacity: 0.6 }}>No items.</p>
+          <p style={{ fontSize: "0.875rem", opacity: 0.6 }}>No tasks.</p>
         ) : (
           items.map((item) => (
             <TodoItem

@@ -2,11 +2,17 @@
 # real OpenCode gateway that holds a test key, and the recording model endpoint
 # of openai-stub.cjs in the place of LiteLLM. The sandbox reaches the gateway
 # only; the key is a test value of this stack only.
-name: hermes-opencode-local
+# tests/stack.sh names the compose project and the owner label of the stack;
+# the machine queue attributes the containers to the run that started them, and
+# a runner removes only a stack whose containers carry its owner
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  hermes.e2e-owner: ${E2E_OWNER:?run the stack through the runners of tests/}
 
 services:
   stub:
-    image: mwaeckerlin/hermes:sandbox
+    labels: *labels
+    image: ${HERMES_SANDBOX_IMAGE:?run the stack through the runners of tests/}
     entrypoint: ["node", "/stub.cjs"]
     configs:
       - source: stub
@@ -15,6 +21,7 @@ services:
       - services
 
   hermes-opencode-gateway:
+    labels: *labels
     image: mwaeckerlin/opencode:gateway
     environment:
       LITELLM_URL: http://stub:4000
@@ -26,7 +33,8 @@ services:
       - services
 
   hermes-sandbox:
-    image: mwaeckerlin/hermes:sandbox
+    labels: *labels
+    image: ${HERMES_SANDBOX_IMAGE:?run the stack through the runners of tests/}
     environment:
       HERMES_SANDBOX_SSH_PUBLIC_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHermesOpenCodeLocalTestKeyOnly00000000000 test
       OPENCODE_GATEWAY_URL: http://hermes-opencode-gateway:8080
@@ -46,6 +54,10 @@ secrets:
     environment: HERMES_OPENCODE_LOCAL_KEY
 
 networks:
+  default:
+    labels: *labels
   sandbox:
+    labels: *labels
     internal: true
   services:
+    labels: *labels
