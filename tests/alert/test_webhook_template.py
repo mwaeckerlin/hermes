@@ -2,7 +2,7 @@
 alert-gateway-template, whose route no other test uses. Its template
 `{title} | {labels.absent} | {__raw__}` takes a field of the alert, a field the
 alert lacks, which stays as written, and the whole alert as JSON. A body above
-1MB answers 413 before the signature is read; the 31st request of a minute
+1MB answers 413 before the secret is checked; the 31st request of a minute
 answers 429. The rate limit test spends the route's minute and stands last."""
 import json
 import os
@@ -10,7 +10,7 @@ import uuid
 
 import httpx
 
-from conftest import read, sign
+from conftest import AUTH, read
 
 TEMPLATE_WEBHOOK_URL = os.environ["TEMPLATE_WEBHOOK_URL"]
 TOPIC = "template-out"
@@ -21,7 +21,7 @@ RATE_LIMIT = 30
 
 def post(body, headers=None):
     return httpx.post(TEMPLATE_WEBHOOK_URL, content=body, timeout=60,
-                      headers={"Content-Type": "application/json", "X-Webhook-Signature": sign(body), **(headers or {})})
+                      headers={"Content-Type": "application/json", **AUTH, **(headers or {})})
 
 
 def test_template_takes_a_field_keeps_a_missing_one_and_the_raw_alert():

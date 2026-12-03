@@ -55,9 +55,10 @@ export PROBE_KEY_MARKER=$(sed -n '2p' <<<"${PRIVATE}" | cut -c1-40)
 
 "${COMPOSE[@]}" up -d isolation-sandbox isolation-dashboard || exit 1
 
-# the dashboard is published on every address of the host; the probe in the
-# sandbox tries its port on the default gateways of the sandbox and on every
-# address of the host, and the host side, its intended caller, reaches it
+# the dashboard is published on the loopback address of the host, as
+# docker-compose.yml does by default; the probe in the sandbox tries its port
+# on the default gateways of the sandbox and on every address of the host,
+# and the host side, its intended caller, reaches it
 PUBLISHED=$("${COMPOSE[@]}" port isolation-dashboard 9119) || exit 1
 export PROBE_DASHBOARD_PORT="${PUBLISHED##*:}"
 export PROBE_HOST_ADDRESSES="$(hostname -I)"

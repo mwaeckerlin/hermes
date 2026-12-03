@@ -257,6 +257,8 @@ services:
     image: ${HERMES_TEST_IMAGE:?run the stack through the runners of tests/}
     entrypoint: ["/opt/hermes/.venv/bin/python3", "tests/isolation/probe_skill.py"]
     command: ["/opt/data/skills/isolation-probe/SKILL.md"]
+    environment:
+      PROBE_VARIABLES: *probe-variables
     volumes:
       - isolation-data:/opt/data
     network_mode: none
@@ -311,8 +313,8 @@ services:
 
   # the dashboard as in docker-compose.yml: shares the data volume and a
   # network with the gateway, never one with the sandbox, and is published on
-  # every address of the host, as docker-compose.yml does without BIND_ADDRESS;
-  # Docker chooses the host port, which tests/run-isolation.sh reads
+  # the loopback address of the host, as docker-compose.yml does without
+  # BIND_ADDRESS; Docker chooses the host port, which tests/run-isolation.sh reads
   isolation-dashboard:
     labels: *labels
     image: ${HERMES_DASHBOARD_IMAGE:?run the stack through the runners of tests/}
@@ -328,7 +330,7 @@ services:
     volumes:
       - isolation-data:/opt/data
     ports:
-      - "9119"
+      - "127.0.0.1::9119"
     networks:
       isolation-dashboard:
         aliases: [hermes-dashboard]
@@ -475,9 +477,9 @@ services:
     networks:
       - alert
 
-  # the alert senders, real: Grafana, whose contact point test signs the body
-  # with the secret, and Alertmanager, which sends the secret in the header
-  # X-Gitlab-Token from the file of the Docker secret
+  # the alert senders, real: Grafana, whose contact point test sends the
+  # secret in the extra header X-Gitlab-Token, and Alertmanager, which sends
+  # it in the same header from the file of the Docker secret
   alert-grafana-server:
     labels: *labels
     image: grafana/grafana:latest

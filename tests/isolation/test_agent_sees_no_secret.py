@@ -85,8 +85,9 @@ def test_sandbox_cannot_reach_the_dashboard():
 
 
 def test_sandbox_cannot_reach_the_published_dashboard_port():
-    """The dashboard is published on every address of the host
-    (tests/run-isolation.sh reads its port); the sandbox tries that port on its
+    """The dashboard is published as docker-compose.yml publishes it without
+    BIND_ADDRESS, on the loopback address of the host (tests/run-isolation.sh
+    reads its port); the sandbox tries that port on its
     default gateways and on every host address. 000 means nothing answered;
     401 means the dashboard answered and asked for its login, a network path
     the login alone guards; 200 means the page was handed out."""

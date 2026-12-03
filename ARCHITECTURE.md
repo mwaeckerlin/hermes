@@ -51,7 +51,7 @@ Running --> [*] : npm stop
 | Secret isolation | no token, key or password reaches the sandbox or anything the agent sees | F12, F13 |
 | Configuration by environment | the gateway renders its template from environment settings on each start | F1 |
 | Persistence | gateway data, workspace and inner images survive a recreate | F4, F6 |
-| Published address | the dashboard is published on every address of the host unless `BIND_ADDRESS` names one | F17 |
+| Published address | the dashboard is published on the loopback address of the host unless `BIND_ADDRESS` names another | F17 |
 
 ### 1.3 Stakeholders
 
@@ -106,14 +106,14 @@ alerts --> stack : signed alert
 
 | Partner | Interface | Direction |
 | --- | --- | --- |
-| Operator | HTTP on port 9119 of every address of the host, or of `BIND_ADDRESS` where it names one, the dashboard | in |
+| Operator | HTTP on port 9119 of the host's loopback address, or of `BIND_ADDRESS` where it names another, the dashboard | in |
 | [Chat platform](#chat-platform) | the bot API of each platform, from the gateway | out |
 | [Model provider](#model-provider) or [model proxy](#model-proxy) | HTTPS API, keys in the gateway | out |
 | [Memory service](#memory-service) | HTTP, `HINDSIGHT_API_URL`, `HINDSIGHT_SHARED_MCP_URL` | out |
 | [Code hosting service](#code-hosting-service) | API through `mcp-github`, which alone holds `GITHUB_TOKEN`; Gitea and GitLab through the MCP servers that `MCP_GITEA_URL` and `MCP_GITLAB_URL` name, each holding its token | out |
 | [Development agent server](#development-agent) | HTTP, `HERMES_OPENCODE_URL`, from the sandbox | out |
 | [Tool services](#tool-service) | HTTPS APIs for web search, images and speech, keys in the gateway | out |
-| [Alert sender](#alert-sender) | HTTP POST on port 8644 of the gateway, network `grafana-gateway`, signed with `webhook_secret` | in |
+| [Alert sender](#alert-sender) | HTTP POST on port 8644 of the gateway, network `grafana-gateway`, with `webhook_secret` in `X-Gitlab-Token` | in |
 | Login page of the [model proxy](#model-proxy) | the link `LITELLM_SUBSCRIPTION_LOGIN_URL` in the dashboard and in the chat, opened by the operator's browser | out |
 
 ## 4. Solution Strategy
@@ -218,7 +218,7 @@ The entrypoint `files/gateway-entrypoint.sh` exports each secret file as an uppe
 
 ### 6.3 Alert and Subscription Login
 
-The [alert sender](#alert-sender) posts to `http://hermes-gateway:8644/webhooks/<route>`. Its `X-Webhook-Signature` header contains the hex HMAC-SHA256 of the body using `webhook_secret`. The [agent runtime](#agent-runtime) validates that signature, renders the route's template from the JSON payload and delivers the text to the [chat platform](#chat-platform) selected by `HERMES_WEBHOOK_DELIVER`. This `deliver_only` route makes no agent or model call. The webhook returns 200 once the chat accepts the message.
+The [alert sender](#alert-sender) posts to `http://hermes-gateway:8644/webhooks/<route>`. Its `X-Gitlab-Token` header carries `webhook_secret`. The [agent runtime](#agent-runtime) compares it with the secret, renders the route's template from the JSON payload and delivers the text to the [chat platform](#chat-platform) selected by `HERMES_WEBHOOK_DELIVER`. This `deliver_only` route makes no agent or model call. The webhook returns 200 once the chat accepts the message.
 
 When a request of the agent to a model whose name starts with `HERMES_SUBSCRIPTION_MODEL_PREFIX` fails at the [model proxy](#model-proxy), the runtime fires the plugin hook `api_request_error` on a worker thread that carries the session of the turn; the plugin `subscription-login` posts the login link once per turn into that conversation with `post_message`. The dashboard asks its plugin API `/api/plugins/subscriptions/login-url` behind its login and shows the link in the slot `header-banner`.
 
@@ -241,7 +241,7 @@ The skill `opencode-delegation` selects the [development agent](#development-age
 | `sandbox-opencode-gateway` | `hermes-sandbox`, `hermes-opencode-gateway` |
 | `grafana-gateway` | `hermes-gateway` and the [alert sender](#alert-sender) of another stack |
 
-The sample publishes dashboard port 9119 on every host address unless `BIND_ADDRESS` selects one. The gateway webhook listens on port 8644 across the gateway's networks and requires `webhook_secret`, which the sandbox and dashboard do not hold. On `grafana-gateway`, that webhook is the gateway's only listener. The API on port 8642 binds to the gateway's address selected by `HERMES_API_SERVER_ALIAS` on `dashboard-gateway`, where the dashboard reads gateway health.
+The sample publishes dashboard port 9119 on the host's loopback address unless `BIND_ADDRESS` selects another. The gateway webhook listens on port 8644 across the gateway's networks and requires `webhook_secret`, which the sandbox and dashboard do not hold. On `grafana-gateway`, that webhook is the gateway's only listener. The API on port 8642 binds to the gateway's address selected by `HERMES_API_SERVER_ALIAS` on `dashboard-gateway`, where the dashboard reads gateway health.
 
 ### 7.2 Docker Swarm
 
@@ -293,11 +293,11 @@ The agent's terminal and file tools run in a separate container over SSH, and lo
 
 ### 9.4 Dashboard Address
 
-The dashboard port lies on every address of the host, as it did before `BIND_ADDRESS` existed, unless `BIND_ADDRESS` names one. The dashboard speaks plain HTTP and can read and change keys, so `BIND_ADDRESS=127.0.0.1` keeps it on the local machine, and every other address belongs behind a TLS reverse proxy.
+The dashboard port lies on the loopback address `127.0.0.1` of the host unless `BIND_ADDRESS` names another, as in the other stacks of the family. A port published on another address of the host is reachable from every bridge network through the host, the sandbox's included, so the default keeps the sandbox and the LAN out; access from the LAN needs `BIND_ADDRESS`. The dashboard speaks plain HTTP and can read and change keys, so every address other than the loopback belongs behind a TLS reverse proxy. Docker Swarm ignores the host address, so a Swarm stack stays reachable on every address of its nodes.
 
 ### 9.5 Alert Signature over the Body
 
-The webhook checks the signature V1 of the [agent runtime](#agent-runtime), the HMAC of the body alone. With a timestamp header, the [alert sender](#alert-sender) signs `timestamp:body`, while the runtime's V2 with replay protection expects `<timestamp>.<body>` under another header, so the two never match. V1 accepts a captured request again; the network `grafana-gateway` and the secret limit who can capture and send one.
+The [agent runtime](#agent-runtime) rejects the body-only HMAC V1 as replayable. With a timestamp header, the [alert sender](#alert-sender) signs `timestamp:body`, while the runtime's V2 expects `<timestamp>.<body>` under another header, so the two never match. The sender therefore sends the secret itself in `X-Gitlab-Token`, which a captured request carries again; the network `grafana-gateway` and the secret limit who can capture and send one.
 
 ### 9.6 Subscription Model by Name
 
@@ -311,10 +311,10 @@ The plugin `subscription-login` recognises a subscription model by its name, not
 | --- | --- | --- |
 | The real agent searches the sandbox for planted secret markers | no marker is found | `tests/run-isolation.sh` |
 | A configuration enables variable/file passthrough or a local MCP command | the isolation helper rejects it, and the real entrypoint stops before starting Hermes | `tests/test_isolation_check.py` and `tests/run-e2e.sh`: env_passthrough_stops_the_entrypoint, credential_files_stop_the_entrypoint, local_mcp_server_stops_the_entrypoint |
-| The stack is started without `BIND_ADDRESS` | the dashboard port lies on every address of the host | `tests/compose-contract.sh` |
+| The stack is started without `BIND_ADDRESS` | the dashboard port lies on the loopback address of the host, and the sandbox reaches it on no address | `tests/compose-contract.sh`, `tests/run-isolation.sh` |
 | The stack is started with `BIND_ADDRESS` | the dashboard port lies on that address alone | `tests/compose-contract.sh` |
 | The dashboard is opened below `/hermes` | every request of the page stays below `/hermes` | `tests/run-base-path.sh` |
-| An alert arrives without a valid signature | it is refused with 401 and reaches no chat | `tests/run-alert.sh` |
+| An alert arrives without the secret, or with a body-only HMAC | it is refused with 404 and reaches no chat | `tests/run-alert.sh` |
 | A subscription model fails in a conversation | the conversation receives the login link once | `tests/run-alert.sh` |
 
 ## 11. Risks and Technical Debt
@@ -327,7 +327,7 @@ The plugin `subscription-login` recognises a subscription model by its name, not
 - The SSH key of the sandbox lies in the gateway; the gateway connects with `StrictHostKeyChecking=no` and relies on the isolation of the Docker network.
 - The Python dependencies of the [memory service](#memory-service) plugin follow its version bounds. The inherited manifest of the [agent runtime](#agent-runtime) declares a 3-day release-age limit for its own dependency lock with a CA-store exception; that declaration does not establish an install-time waiting period for the plugin. The dependency-policy task remains in [TODO.md](TODO.md).
 - The central [development agent server](#development-agent) without a password trusts every container on its network.
-- The alert webhook runs inside the gateway process and can expose that process's credentials if compromised. Its V1 signature has no replay protection (9.5).
+- The alert webhook runs inside the gateway process and can expose that process's credentials if compromised. Its shared secret travels in a header, so a captured request can be repeated (9.5).
 
 ### 11.2 Technical Debt
 

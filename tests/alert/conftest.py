@@ -18,6 +18,8 @@ LITELLM_URL = os.environ["LITELLM_URL"].rstrip("/")
 WEBHOOK_BASE_URL = os.environ["WEBHOOK_BASE_URL"].rstrip("/")
 WEBHOOK_URL = WEBHOOK_BASE_URL + "/webhooks/grafana"
 SECRET = os.environ["ALERT_WEBHOOK_SECRET"]
+# the shared secret as Grafana and Alertmanager send it, in a header of its own
+AUTH = {"X-Gitlab-Token": SECRET}
 LOGIN_URL = os.environ["LOGIN_URL"]
 GRAFANA_PAYLOAD = (Path(__file__).with_name("grafana-payload.json")).read_bytes()
 # the plugin's sentence, as files/subscription-login-plugin/__init__.py writes it
@@ -25,8 +27,8 @@ LOGIN_NOTICE = "Its subscription may need a new login: " + LOGIN_URL
 
 
 def sign(body, secret=SECRET):
-    """X-Webhook-Signature as Grafana sends it without a timestamp header: the
-    hex HMAC-SHA256 of the body."""
+    """X-Webhook-Signature as Grafana's HMAC sends it without a timestamp
+    header: the hex HMAC-SHA256 of the body, which Hermes refuses"""
     return hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 

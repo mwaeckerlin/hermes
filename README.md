@@ -141,7 +141,7 @@ The production stack applies `no-new-privileges` to the gateway, dashboard and s
 
 Separate Docker networks connect the gateway and sandbox, dashboard and gateway, sandbox and Docker daemon, sandbox and GitHub MCP server, and sandbox and OpenCode gateway. The alert sender joins `grafana-gateway`. The full service layout appears in [Architecture](#architecture).
 
-The sample publishes dashboard port 9119 on every host address unless `BIND_ADDRESS` selects one. The dashboard requires its own login and serves plain HTTP. A public deployment needs a TLS reverse proxy and authentication. Publishing a port also makes it reachable from other bridge networks through the host; the dashboard's login is a separate control. [Docker's port documentation](https://docs.docker.com/engine/network/port-publishing/) describes this distinction.
+The sample publishes dashboard port 9119 on the host's loopback address `127.0.0.1` unless `BIND_ADDRESS` selects another. A port published on another address of the host is also reachable from every bridge network through the host, the sandbox's included; the loopback address keeps the sandbox out. Access from the LAN needs `BIND_ADDRESS`. Docker Swarm ignores the host address of a port mapping, so a Swarm stack publishes the port on every address of its nodes and stays reachable. The dashboard requires its own login and serves plain HTTP. A public deployment needs a TLS reverse proxy and authentication. [Docker's port documentation](https://docs.docker.com/engine/network/port-publishing/) describes this distinction.
 
 The gateway API uses port 8642 on `dashboard-gateway`; the webhook uses port 8644 and its own secret. An explicit `API_SERVER_HOST` can change where the API listens. Giving it `0.0.0.0` exposes the API on all gateway networks.
 
@@ -153,7 +153,7 @@ The gateway and its plugins can access their process credentials. A defect in He
 
 The Hindsight plugin installs its own Python dependencies under its declared version bounds. The inherited Hermes `pyproject.toml` declares a 3-day release-age limit for its dependency lock and exempts `certifi`; this declaration does not establish a waiting period for separately resolved plugin dependencies. The plugin itself comes from the commit pinned by the upstream plugin catalogue.
 
-The webhook HTTP server runs inside the gateway that holds the credentials. Its network, shared secret, size limit and rate limit reduce who can call it; they do not put it in a separate process or container. Its body-only HMAC signature has no replay protection.
+The webhook HTTP server runs inside the gateway that holds the credentials. Its network, shared secret, size limit and rate limit reduce who can call it; they do not put it in a separate process or container. Its shared secret travels in a request header, so a captured request can be repeated.
 
 A central OpenCode server without a password accepts tasks from any caller that reaches it. The network must contain only callers intended to control that server, or a proxy must add its server password. [Development with OpenCode](#development-with-opencode) explains the setup.
 
@@ -173,7 +173,7 @@ The gateway strips trailing line breaks from a secret file and preserves line br
 |---|---|---|
 | `HERMES_SANDBOX_SSH_PUBLIC_KEY` | **yes** | Ed25519 public key for sandbox SSH access |
 | `HERMES_SANDBOX_SSH_PRIVATE_KEY` | **yes** | Private key (`\n`-encoded), gateway → sandbox |
-| `BIND_ADDRESS` | no | Host address the dashboard port 9119 is published on; unset or empty publishes it on every address of the host, IPv4 and IPv6, as before. Trade-off: the dashboard speaks plain HTTP and can read and change keys, so `127.0.0.1` keeps it on the local machine, and every other address belongs behind a TLS reverse proxy. Docker Swarm ignores a host address in a port mapping |
+| `BIND_ADDRESS` | no | Host address the dashboard port 9119 is published on; unset or empty: `127.0.0.1`, the local machine alone. Access from the LAN needs a host address here, or `0.0.0.0` for every IPv4 address; the dashboard speaks plain HTTP and can read and change keys, so every address other than the loopback belongs behind a TLS reverse proxy, and the sandbox reaches a port published there. Docker Swarm ignores a host address in a port mapping, so a Swarm stack stays reachable on every address |
 
 ### Dashboard base path
 
@@ -303,17 +303,17 @@ The start of the gateway stops with a message that names the setting when `HERME
 #### Address and payload
 
 - **Address:** `POST http://hermes-gateway:8644/webhooks/alert` (the last segment is `HERMES_WEBHOOK_ROUTE`), from a container on the network `grafana-gateway`, which compose names `<project>_grafana-gateway`, such as `hermes_grafana-gateway`; a stack of the alert sender declares it as an external network of that name.
-- **Authentication:** the header `X-Webhook-Signature` with the hex HMAC-SHA256 of the raw body under the secret. A request without it, with another secret or over another body answers 401 and delivers nothing.
+- **Authentication:** the header `X-Gitlab-Token` with the secret itself. A request without it or with another secret answers 404, the answer of an unknown route, and delivers nothing.
 - **Payload:** the default JSON of Grafana's webhook contact point; the default message takes its `title` and `message`.
-- **Answers:** 200 with `{"status": "delivered", …}` once the chat accepts the message, 401 without a valid signature, 404 for another route, 413 above 1MB, 429 above 30 requests per minute, and 502 when delivery fails, including when the chat server is unreachable.
+- **Answers:** 200 with `{"status": "delivered", …}` once the chat accepts the message, 404 without the secret and for another route, 413 above 1MB, 429 above 30 requests per minute, and 502 when delivery fails, including when the chat server is unreachable.
 
-In Grafana, the contact point of the integration "Webhook" takes the address above, the method POST, and under "HMAC Signature" the secret, the header `X-Webhook-Signature` and no timestamp header.
+In Grafana, the contact point of the integration "Webhook" takes the address above, the method POST, and under "Extra Headers" the header `X-Gitlab-Token` with the secret. Leave "HMAC Signature" empty.
 
-#### HMAC signatures
+#### Signatures
 
-With a timestamp header, Grafana signs `timestamp + ":" + body`. The Hermes base image inspected for this stack uses a dot for V2: `<timestamp>.<body>`, in the `X-Webhook-Signature-V2` header. These formats differ. The stack therefore uses V1, which signs only the body, and leaves Grafana's timestamp header unset. See the [Grafana webhook documentation](https://grafana.com/docs/grafana/latest/alerting/configure-notifications/manage-contact-points/integrations/webhook-notifier/) and the [signature validator in the inspected Hermes revision](https://github.com/NousResearch/hermes-agent/blob/bf0203a794a07aac3ff764972ab9087baa4e4f4e/gateway/platforms/webhook.py#L858-L908).
+Hermes rejects the body-only HMAC in `X-Webhook-Signature` because a captured request can be sent again. Its V2 signs `<timestamp>.<body>` in the `X-Webhook-Signature-V2` header, while Grafana's HMAC with a timestamp header signs `timestamp + ":" + body`, so the two never match. Grafana therefore sends the secret itself in `X-Gitlab-Token`. See the [Grafana webhook documentation](https://grafana.com/docs/grafana/latest/alerting/configure-notifications/manage-contact-points/integrations/webhook-notifier/).
 
-V1 has no replay protection. Someone who captures a valid request can repeat it and deliver the alert again. Hermes drops repeated delivery IDs for an hour, but Grafana supplies none. Hermes logs a warning once per route about body-only signatures and replay attacks.
+The secret travels unchanged over the webhook's plain HTTP connection, and a captured request can be repeated. Keep the `grafana-gateway` network limited to the intended sender and gateway.
 
 #### Alertmanager
 

@@ -1,8 +1,9 @@
 """The real alert senders reach the chat: Grafana's contact point test, which
-signs the body with the secret (X-Webhook-Signature), posts to the route of
+sends the secret in the extra header X-Gitlab-Token, posts to the route of
 alert-gateway, and Alertmanager, which sends the secret in X-Gitlab-Token
 from the file of the Docker secret, posts to the route of
-alert-gateway-other; a contact point with another secret is refused."""
+alert-gateway-other; a contact point with another secret is refused with the
+answer of an unknown route."""
 import os
 import time
 import uuid
@@ -40,8 +41,7 @@ def grafana_test(secret, name):
     return httpx.post(GRAFANA_TEST_URL, auth=GRAFANA_AUTH, timeout=60, json={
         "integration": {
             "type": "webhook",
-            "settings": {"url": GATEWAY_ROUTE, "httpMethod": "POST",
-                         "hmacConfig": {"secret": secret, "header": "X-Webhook-Signature", "timestampHeader": ""}},
+            "settings": {"url": GATEWAY_ROUTE, "httpMethod": "POST", "headers": {"X-Gitlab-Token": secret}},
             "disableResolveMessage": True,
         },
         "alert": {"labels": {"alertname": name}, "annotations": {"summary": "the real Grafana reached the chat"}},
@@ -60,7 +60,7 @@ def test_grafana_contact_point_reaches_the_chat():
 def test_grafana_contact_point_with_another_secret_is_refused():
     response = grafana_test("another-secret", "GrafanaWrong" + uuid.uuid4().hex[:8])
     assert response.json().get("status") == "failure", (response.status_code, response.text)
-    assert "401" in response.json().get("error", ""), response.text
+    assert "404" in response.json().get("error", ""), response.text
 
 
 def test_alertmanager_alert_reaches_the_chat():

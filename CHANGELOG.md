@@ -1,3 +1,8 @@
+- 2026-12-03 **1.0.14**
+    - The dashboard port 9119 is published on `127.0.0.1` of the host unless `BIND_ADDRESS` names another address, as in the other stacks of the family. Previously, an unset `BIND_ADDRESS` published it on every host address, where the sandbox reached it through the host and only the dashboard's login stood in its way. Access from the LAN needs `BIND_ADDRESS`; a Docker Swarm stack ignores the host address and stays reachable on every address of its nodes.
+    - Grafana sends the webhook secret in the extra header `X-Gitlab-Token` of its contact point. The current Hermes image rejects the body-only HMAC in `X-Webhook-Signature`, which Grafana sent before, as replayable, and answers a missing or wrong secret with 404 like an unknown route, where it answered 401.
+    - The isolation test passes `PROBE_VARIABLES` to its probe skill, and the check of the gateway process finds Hermes started through the Python launcher of the current image.
+
 - 2026-12-03 **1.0.13**
     - The Hindsight test reads the MCP configuration through `tools.mcp.config`, where the current Hermes image keeps `_load_mcp_config`.
     - The base path test checks that the login form posts below the prefix and that the page names no font of its own server outside it; the current login page loads its fonts from Google Fonts. The banner design test sets the viewport on the page it opens.

@@ -7,10 +7,9 @@
 #   - the dind service is mwaeckerlin/dockindock, its TCP port matches the
 #     sandbox's DOCKER_HOST, and storage sits on the real data path
 #   - exactly the dind service is privileged, nothing else
-#   - every published port takes its host address from BIND_ADDRESS: on
-#     every address of the host, IPv4 and IPv6, while BIND_ADDRESS is unset
-#     or empty, on that one address when it is set, `[::1]` and `0.0.0.0`
-#     included
+#   - every published port takes its host address from BIND_ADDRESS: the
+#     loopback address 127.0.0.1 while BIND_ADDRESS is unset or empty, that
+#     one address when it is set, `[::1]` and `0.0.0.0` included
 #   - gateway, dashboard and sandbox run with no-new-privileges, the sandbox
 #     with a limit of 256 processes
 #
@@ -229,7 +228,7 @@ _ports() {
     '
 }
 
-FORM='${BIND_ADDRESS:+${BIND_ADDRESS:-}:}'
+FORM='${BIND_ADDRESS:-127.0.0.1}:'
 COMPOSE=docker-compose.yml
 
 # prints the entries that do not start with the form, quotes removed
@@ -267,14 +266,16 @@ _rendered() {
     echo "$(grep -o '"published"' <<< "${rendered}" | wc -l) $(grep -o '"host_ip"' <<< "${rendered}" | wc -l) $(grep -o "\"host_ip\": *\"${address}\"" <<< "${rendered}" | wc -l)"
 }
 
-read -r published host_ips _ <<< "$(_rendered 192.0.2.10 env -u BIND_ADDRESS)"
-read -r published_empty host_ips_empty _ <<< "$(_rendered 192.0.2.10 env BIND_ADDRESS=)"
+# unset and empty alike: every port on the loopback address of the host
+read -r published host_ips loopback <<< "$(_rendered 127.0.0.1 env -u BIND_ADDRESS)"
+read -r published_empty host_ips_empty loopback_empty <<< "$(_rendered 127.0.0.1 env BIND_ADDRESS=)"
 if [[ "${published}" == render-failed || "${published_empty}" == render-failed ]]; then
-    _fail "docker-compose_rendered_every_address" "docker compose config failed on ${COMPOSE}"
-elif [[ "${published}" -gt 0 && "${host_ips}" -eq 0 && "${published_empty}" -eq "${published}" && "${host_ips_empty}" -eq 0 ]]; then
-    _pass "docker-compose_rendered_every_address"
+    _fail "docker-compose_rendered_loopback_by_default" "docker compose config failed on ${COMPOSE}"
+elif [[ "${published}" -gt 0 && "${host_ips}" -eq "${published}" && "${loopback}" -eq "${published}" \
+        && "${published_empty}" -eq "${published}" && "${loopback_empty}" -eq "${published}" ]]; then
+    _pass "docker-compose_rendered_loopback_by_default"
 else
-    _fail "docker-compose_rendered_every_address" "unset: ${published} ports, ${host_ips} host addresses; empty: ${published_empty} ports, ${host_ips_empty} host addresses"
+    _fail "docker-compose_rendered_loopback_by_default" "unset: ${published} ports, ${loopback} on 127.0.0.1; empty: ${published_empty} ports, ${loopback_empty} on 127.0.0.1"
 fi
 
 # an IPv4 address, the IPv6 loopback in the brackets of a port mapping, which
@@ -292,7 +293,7 @@ for entry in "192.0.2.10 192.0.2.10 bind_address" "[::1] ::1 bind_address_ipv6_l
 done
 
 # compose warns about every variable it substitutes without a value, and a
-# warning is a failure; the port form gives the inner BIND_ADDRESS a default
+# warning is a failure; the port form gives BIND_ADDRESS a default
 WARNINGS=$(env -u BIND_ADDRESS docker compose --env-file "${EMPTY_ENV}" -f "${COMPOSE}" config --format json 2>&1 > /dev/null)
 if [[ -z "${WARNINGS}" ]]; then
     _pass "docker-compose_renders_without_warning"
@@ -300,12 +301,12 @@ else
     _fail "docker-compose_renders_without_warning" "${WARNINGS}"
 fi
 
-# the detection itself: a bare entry and an entry with a fixed default address
-# must both be found
+# the detection itself: a bare entry and an entry that publishes on every
+# address while BIND_ADDRESS is unset must both be found, the form passes
 if [[ "$(printf 'services:\n  x:\n    ports:\n      - 8080:8080\n      - "${BIND_ADDRESS:-127.0.0.1}:8443:8443"\n      - "${BIND_ADDRESS:+${BIND_ADDRESS:-}:}80:8080"\n' | _ports | _other_form | wc -l)" -eq 2 ]]; then
     _pass "selftest_fixed_address_detected"
 else
-    _fail "selftest_fixed_address_detected" "an entry without ${FORM} was not found"
+    _fail "selftest_fixed_address_detected" "an entry without ${FORM} was not found, or the form itself was"
 fi
 
 echo ""

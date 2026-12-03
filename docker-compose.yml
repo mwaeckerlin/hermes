@@ -277,8 +277,10 @@ services:
     volumes:
       - hermes-data:/opt/data
     ports:
-      # every address of the host, IPv4 and IPv6, unless BIND_ADDRESS names one
-      - "${BIND_ADDRESS:+${BIND_ADDRESS:-}:}9119:9119"
+      # the loopback address of the host unless BIND_ADDRESS names another;
+      # another bridge network, the sandbox's included, reaches a port that
+      # is published on the host's other addresses
+      - "${BIND_ADDRESS:-127.0.0.1}:9119:9119"
     # no init: the image's own s6 init has to be PID 1
     security_opt:
       - no-new-privileges:true

@@ -147,7 +147,7 @@ _wait_logged alert-gateway-template "Hermes Gateway Starting" "subscribing to ht
 # command from matching itself
 PROCESS_ENV=$("${COMPOSE[@]}" exec -T -u hermes alert-gateway sh -c \
     'for p in /proc/[0-9]*; do
-         if tr "\0" " " < "$p/cmdline" 2>/dev/null | grep -q "bin/hermes gatewa[y] run"; then
+         if tr "\0" " " < "$p/cmdline" 2>/dev/null | grep -q "python[0-9.]* .* gatewa[y] run"; then
              tr "\0" "\n" < "$p/environ"
              exit 0
          fi

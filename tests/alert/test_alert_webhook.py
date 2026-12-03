@@ -1,13 +1,17 @@
-"""The alert webhook of the gateway: a Grafana alert, signed the way Grafana
-signs without a timestamp header (X-Webhook-Signature, the hex HMAC-SHA256 of
-the body), reaches the chat as the rendered template, without the agent; every
-request that does not carry the secret is refused and delivers nothing."""
+"""The alert webhook of the gateway: a Grafana alert that carries the shared
+secret in the header X-Gitlab-Token, as Grafana's contact point sends it as an
+extra header, reaches the chat as the rendered template, without the agent.
+Every request without the secret is refused and delivers nothing; Hermes
+answers it as it answers an unknown route, so a wrong secret does not reveal
+the route. The body-only HMAC of X-Webhook-Signature, which Grafana sends
+without a timestamp header, is refused as well: Hermes rejects it as
+replayable."""
 import time
 import uuid
 
 import httpx
 
-from conftest import (GRAFANA_PAYLOAD, LOGIN_URL, SECRET, WEBHOOK_BASE_URL, grafana_alert, post_alert, read,
+from conftest import (AUTH, GRAFANA_PAYLOAD, LOGIN_URL, SECRET, WEBHOOK_BASE_URL, grafana_alert, post_alert, read,
                       sign)
 
 TOPIC = "hermes-out"
@@ -19,8 +23,8 @@ def test_webhook_listens_on_its_port():
     assert response.json()["platform"] == "webhook"
 
 
-def test_signed_grafana_alert_reaches_the_chat():
-    response = post_alert(GRAFANA_PAYLOAD, {"X-Webhook-Signature": sign(GRAFANA_PAYLOAD)})
+def test_grafana_alert_with_the_secret_reaches_the_chat():
+    response = post_alert(GRAFANA_PAYLOAD, AUTH)
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "delivered"
     texts = read(TOPIC, lambda texts: any("[FIRING:2]  (blue)" in text for text in texts))
@@ -46,21 +50,21 @@ def test_requests_without_the_secret_are_refused_and_deliver_nothing():
     body = grafana_alert(refused)
     timestamp = str(int(time.time()))
     attempts = {
-        "no signature": {},
-        "signature with another secret": {"X-Webhook-Signature": sign(body, "another-secret")},
-        "signature of another body": {"X-Webhook-Signature": sign(GRAFANA_PAYLOAD)},
+        "no secret": {},
+        "wrong secret": {"X-Gitlab-Token": "another-secret"},
+        "body-only HMAC with the secret": {"X-Webhook-Signature": sign(body)},
+        "body-only HMAC with another secret": {"X-Webhook-Signature": sign(body, "another-secret")},
         "Grafana's signature over timestamp:body": {
             "X-Webhook-Signature": sign(timestamp.encode() + b":" + body), "X-Webhook-Timestamp": timestamp},
-        "wrong plain secret": {"X-Gitlab-Token": "another-secret"},
     }
     for name, headers in attempts.items():
         response = post_alert(body, headers)
-        assert response.status_code == 401, f"{name}: {response.status_code} {response.text}"
+        assert response.status_code == 404, f"{name}: {response.status_code} {response.text}"
+        assert response.json() == {"error": "Unknown route: grafana"}, f"{name}: {response.text}"
     # a valid alert after the refused ones: the chat receives in the order of
     # the requests, so once it is there, a refused one would be there before it
     after = f"after-{uuid.uuid4().hex}"
-    after_body = grafana_alert(after)
-    assert post_alert(after_body, {"X-Webhook-Signature": sign(after_body)}).status_code == 200
+    assert post_alert(grafana_alert(after), AUTH).status_code == 200
     texts = read(TOPIC, lambda texts: any(after in text for text in texts))
     assert any(after in text for text in texts), texts
     assert not [text for text in texts if refused in text]
@@ -68,5 +72,5 @@ def test_requests_without_the_secret_are_refused_and_deliver_nothing():
 
 def test_unknown_route_is_not_found():
     response = httpx.post(WEBHOOK_BASE_URL + "/webhooks/elsewhere", content=GRAFANA_PAYLOAD,
-                          headers={"X-Webhook-Signature": sign(GRAFANA_PAYLOAD)}, timeout=60)
+                          headers={"Content-Type": "application/json", **AUTH}, timeout=60)
     assert response.status_code == 404, response.text
