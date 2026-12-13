@@ -1,0 +1,182 @@
+# End-to-end stack of tests/run-oidc.sh: Authentik with its database as the
+# identity provider over plain http, the dashboard below /hermes behind Traefik
+# with the route of the deployment, and Chromium and Firefox in a container of
+# their own. The browser reaches the dashboard as http://proxy:8080/hermes/ and
+# Authentik by its service name, the issuer the dashboard discovers, so both
+# see the same addresses. tests/run-oidc.sh generates every secret below for
+# the run; tests/stack.sh names the compose project and the owner label, and
+# the machine queue attributes the containers to the run that started them.
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  hermes.e2e-owner: ${E2E_OWNER:?run the stack through the runners of tests/}
+
+x-authentik: &authentik
+  labels: *labels
+  build:
+    context: authentik
+    args:
+      # the newest release, from the environment of tests/run-oidc.sh; compose
+      # reads the whole file for every command, also for the removal before
+      # the lookup, so an empty value passes and only an unset one stops
+      AUTHENTIK_VERSION: ${AUTHENTIK_VERSION?run the stack through tests/run-oidc.sh}
+  image: hermes-oidc-authentik:${E2E_OWNER:?run the stack through tests/run-oidc.sh}
+  user: "1000:1000"
+  environment:
+    AUTHENTIK_SECRET_KEY: file:///run/secrets/authentik_secret_key
+    AUTHENTIK_POSTGRESQL__HOST: authentik-db
+    AUTHENTIK_POSTGRESQL__USER: authentik
+    AUTHENTIK_POSTGRESQL__NAME: authentik
+    AUTHENTIK_POSTGRESQL__PASSWORD: file:///run/secrets/authentik_db_password
+    AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+    AUTHENTIK_DISABLE_UPDATE_CHECK: "true"
+    # the address under which the browser and the dashboard reach Authentik;
+    # an Authentik whose initial setup ended, here by the bootstrap password,
+    # refuses to start without it
+    AUTHENTIK_WEB__BASE_URL: http://authentik:9000
+    # the values below come from the environment of tests/run-oidc.sh, which
+    # generates them; akadmin with a password ends the initial setup
+    AUTHENTIK_BOOTSTRAP_PASSWORD:
+    # read by the blueprint
+    OIDC_CLIENT_ID:
+    OIDC_CLIENT_SECRET:
+    OIDC_USER_PASSWORD:
+  secrets:
+    - authentik_secret_key
+    - authentik_db_password
+  depends_on:
+    authentik-db:
+      condition: service_healthy
+
+# the dashboard as the deployment runs it, with the password login of a
+# basic-auth user beside OIDC, which OIDC turns off
+x-dashboard-environment: &dashboard-environment
+  HERMES_HOME: /opt/data
+  HERMES_BASE_PATH: /hermes
+  HERMES_DASHBOARD_OIDC_ISSUER: &issuer http://authentik:9000/application/o/hermes/
+  HERMES_DASHBOARD_BASIC_AUTH_USERNAME: &basic-user oidc-admin
+
+x-dashboard: &dashboard
+  labels: *labels
+  image: ${HERMES_DASHBOARD_IMAGE:?run the stack through the runners of tests/}
+  command: ["dashboard", "--host", "0.0.0.0"]
+  # client id and secret come as Docker secrets, as the basic-auth login does
+  secrets:
+    - hermes_dashboard_oidc_client_id
+    - hermes_dashboard_oidc_client_secret
+    - hermes_dashboard_basic_auth_password
+    - hermes_dashboard_basic_auth_secret
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  authentik-db:
+    labels: *labels
+    image: postgres:latest
+    user: postgres:postgres
+    environment:
+      POSTGRES_USER: authentik
+      POSTGRES_DB: authentik
+      POSTGRES_PASSWORD_FILE: /run/secrets/authentik_db_password
+    secrets:
+      - authentik_db_password
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U authentik -d authentik"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+
+  authentik:
+    <<: *authentik
+    command: server
+
+  # the worker applies the blueprint: user, provider, application
+  authentik-worker:
+    <<: *authentik
+    command: worker
+
+  # admits the http issuer with the setting of this change
+  dashboard:
+    <<: *dashboard
+    environment:
+      <<: *dashboard-environment
+      HERMES_DASHBOARD_OIDC_ALLOW_HTTP_ISSUER: "true"
+
+  # the same without the setting: the https-only default of upstream; started
+  # by tests/run-oidc.sh alone, with `run`
+  dashboard-https-only:
+    <<: *dashboard
+    environment: *dashboard-environment
+
+  # the sign-in at Authentik alone, with no basic-auth user, password or
+  # secret; tests/run-oidc.sh starts it in the place of dashboard, under that
+  # name on the network, so the proxy reaches it
+  dashboard-oidc-only:
+    labels: *labels
+    image: ${HERMES_DASHBOARD_IMAGE:?run the stack through the runners of tests/}
+    command: ["dashboard", "--host", "0.0.0.0"]
+    secrets:
+      - hermes_dashboard_oidc_client_id
+      - hermes_dashboard_oidc_client_secret
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HERMES_HOME: /opt/data
+      HERMES_BASE_PATH: /hermes
+      HERMES_DASHBOARD_OIDC_ISSUER: *issuer
+      HERMES_DASHBOARD_OIDC_ALLOW_HTTP_ISSUER: "true"
+    networks:
+      default:
+        aliases:
+          - dashboard
+
+  # Traefik with the route of the deployment: PathPrefix(`/hermes`), no StripPrefix
+  proxy:
+    labels: *labels
+    build: ../base-path/proxy
+    image: hermes-oidc-proxy:${E2E_OWNER:?run the stack through tests/run-oidc.sh}
+    user: "65534:65534"
+
+  # Chromium and Firefox with the Python packages of the browser suite of tests/base-path
+  browser:
+    labels: *labels
+    build:
+      context: browser
+      additional_contexts:
+        base-path-browser: ../base-path/browser
+    image: hermes-oidc-browser:${E2E_OWNER:?run the stack through tests/run-oidc.sh}
+    # the browser state of test_oidc_restart.py, from one run to the next
+    volumes:
+      - browser-state:/state
+    environment:
+      APP_URL: http://proxy:8080/hermes
+      AUTHENTIK_URL: http://authentik:9000
+      ISSUER: *issuer
+      OIDC_USERNAME: operator
+      BASIC_USERNAME: *basic-user
+      # from the environment of tests/run-oidc.sh
+      OIDC_USER_PASSWORD:
+      OIDC_BASIC_PASSWORD:
+
+secrets:
+  authentik_secret_key:
+    environment: OIDC_AUTHENTIK_SECRET_KEY
+  authentik_db_password:
+    environment: OIDC_AUTHENTIK_DB_PASSWORD
+  hermes_dashboard_oidc_client_id:
+    environment: OIDC_CLIENT_ID
+  hermes_dashboard_oidc_client_secret:
+    environment: OIDC_CLIENT_SECRET
+  hermes_dashboard_basic_auth_password:
+    environment: OIDC_BASIC_PASSWORD
+  hermes_dashboard_basic_auth_secret:
+    environment: OIDC_BASIC_SECRET
+
+# the network and the volume carry the owner as well: tests/stack.sh removes
+# nothing of the project that lacks it
+networks:
+  default:
+    labels: *labels
+
+volumes:
+  browser-state:
+    labels: *labels

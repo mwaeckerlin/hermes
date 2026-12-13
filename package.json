@@ -1,6 +1,6 @@
 {
   "name": "@mwaeckerlin/hermes",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "description": "Secure sandboxed NousResearch Hermes agent with SSH-isolated Ubuntu sandbox and Docker-in-Docker support",
   "scripts": {
     "build": "docker compose build",
@@ -13,17 +13,24 @@
     "stop": "docker compose down",
     "deploy": "docker compose push hermes-dashboard hermes-gateway hermes-sandbox",
     "test": "node tests/regression.mjs",
+    "test:range:contracts": "HERMES_PRODUCT_IMAGES=mwaeckerlin/hermes REGRESSION_JOURNAL=build/regression-images.json node tests/regression.mjs --only docs,unit,compose,lock,audit,mcp,python",
+    "test:range:e2e": "HERMES_PRODUCT_IMAGES=mwaeckerlin/hermes REGRESSION_JOURNAL=build/regression-images.json node tests/regression.mjs --only e2e",
+    "test:range:base-path": "HERMES_PRODUCT_IMAGES=mwaeckerlin/hermes REGRESSION_JOURNAL=build/regression-images.json node tests/regression.mjs --only base-path,isolation",
+    "test:range:oidc": "HERMES_PRODUCT_IMAGES=mwaeckerlin/hermes REGRESSION_JOURNAL=build/regression-images.json node tests/regression.mjs --only oidc,alert",
+    "test:range:opencode": "HERMES_PRODUCT_IMAGES=mwaeckerlin/hermes REGRESSION_JOURNAL=build/regression-images.json node tests/regression.mjs --only opencode",
+    "test:pipeline": "bash tests/pipeline-contract.sh",
     "test:docs": "bash tests/docs-contract.sh",
     "test:unit": "npm --prefix files/todo-plugin ci && npm --prefix files/todo-plugin test && npm --prefix files/pairing-plugin ci && npm --prefix files/pairing-plugin test && npm --prefix files/subscriptions-plugin ci && npm --prefix files/subscriptions-plugin test",
     "test:python": "bash tests/run-python.sh",
     "test:e2e": "bash tests/run-e2e.sh",
     "test:base-path": "bash tests/run-base-path.sh",
+    "test:oidc": "bash tests/run-oidc.sh",
     "test:isolation": "bash tests/run-isolation.sh",
     "test:opencode": "bash tests/opencode-delegation.sh && bash tests/opencode-local.sh",
     "test:mcp": "bash tests/mcp-servers.sh",
     "test:alert": "bash tests/run-alert.sh",
     "test:compose": "bash tests/compose-contract.sh",
     "test:audit": "bash tests/audit.sh",
-    "test:lock": "node tests/regression-lock.mjs && node tests/regression-source.mjs && bash tests/stack-ownership.sh && bash tests/isolation-checks-contract.sh && bash tests/mcp-token-checks-contract.sh"
+    "test:lock": "node tests/regression-lock.mjs && node tests/regression-source.mjs && bash tests/stack-ownership.sh && bash tests/isolation-checks-contract.sh && bash tests/mcp-token-checks-contract.sh && bash tests/pipeline-contract.sh"
   }
 }

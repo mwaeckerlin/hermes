@@ -20,6 +20,7 @@ COPY --from=dashboard /opt/hermes/plugins/pairing/dashboard/api.py /work/files/p
 COPY --from=dashboard /opt/hermes/plugins/subscriptions/dashboard/api.py /work/files/subscriptions-plugin/
 COPY --from=dashboard /opt/hermes-subscription-login/hermes_subscription_login_url.py /opt/hermes-subscription-login/install.py /work/files/subscription-login/
 COPY --from=dashboard /opt/hermes-base-path/hermes_base_path.py /opt/hermes-base-path/install-hook.py /work/files/base-path/
+COPY --from=dashboard /opt/hermes-dashboard-oidc/hermes_dashboard_oidc.py /opt/hermes-dashboard-oidc/install.py /work/files/dashboard-oidc/
 # the hermes virtualenv carries no pip, and uv is a package of hermes' own
 # package manager, off the PATH; pm.uv_launcher names its binary
 RUN cd /opt/hermes \

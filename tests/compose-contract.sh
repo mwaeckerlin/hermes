@@ -127,6 +127,23 @@ print(" ".join(sorted(n for n, s in services.items() if "HERMES_BASE_PATH" in (s
         _fail "dashboard_base_path_passed" "HERMES_BASE_PATH reaches '${BASE_PATH}', expected the dashboard alone"
     fi
 
+    # the sign-in at an OpenID Connect identity provider: every setting reaches
+    # the dashboard alone, and the client secret reaches no environment, where
+    # docker inspect would show it: it comes as a Docker secret
+    OIDC=$(docker compose config --format json | python3 -c '
+import json, sys
+services = json.load(sys.stdin)["services"]
+names = ("ISSUER", "CLIENT_ID", "CLIENT_SECRET", "SCOPES", "ALLOW_HTTP_ISSUER")
+for name in names:
+    reached = sorted(n for n, s in services.items() if "HERMES_DASHBOARD_OIDC_" + name in (s.get("environment") or {}))
+    print(name + "=" + ",".join(reached))')
+    EXPECTED_OIDC=$(printf '%s\n' ISSUER=hermes-dashboard CLIENT_ID=hermes-dashboard CLIENT_SECRET= SCOPES=hermes-dashboard ALLOW_HTTP_ISSUER=hermes-dashboard)
+    if [[ "${OIDC}" == "${EXPECTED_OIDC}" ]]; then
+        _pass "dashboard_oidc_settings_passed"
+    else
+        _fail "dashboard_oidc_settings_passed" "the OIDC settings reach '${OIDC//$'\n'/ }', expected the dashboard alone and the client secret nowhere"
+    fi
+
     LOGIN_URL=$(docker compose config --format json | python3 -c '
 import json, sys
 services = json.load(sys.stdin)["services"]

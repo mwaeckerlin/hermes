@@ -90,14 +90,14 @@ GOOGLE_API_KEY=AIza...
 
 Without an explicit model override, the template selects the main model in this order: LiteLLM, OpenRouter, OpenAI, Anthropic, Google. `HERMES_DEFAULT_MODEL` replaces that model name. Vision and compression use their own provider order, documented below.
 
-The dashboard requires a login. Hermes refuses to serve it on the network without one. Add a user name and a password to `.env`:
+The dashboard requires a login. Hermes refuses to serve it on the network without one. The login is either the sign-in at an OpenID Connect identity provider such as Authentik, described under [Dashboard sign-in](#dashboard-sign-in), or the password login of one user. For the password login, add a user name and a password to `.env`:
 
 ```bash
 HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin
 HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=[YOUR-DASHBOARD-PASSWORD]
 ```
 
-For production, configure `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` and keep `HERMES_DASHBOARD_BASIC_AUTH_SECRET` fixed across restarts to preserve dashboard sessions. This command reads the password interactively and prints its hash:
+For production with the password login, configure `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH` and keep `HERMES_DASHBOARD_BASIC_AUTH_SECRET` fixed across restarts to preserve dashboard sessions; the sign-in at an identity provider needs neither. This command reads the password interactively and prints its hash:
 
 ```bash
 docker compose run --rm --no-deps --user hermes --entrypoint /opt/hermes/.venv/bin/python3 hermes-dashboard -c 'from getpass import getpass; from plugins.dashboard_auth.basic import hash_password; print(hash_password(getpass("Dashboard password: ")))'
@@ -155,14 +155,14 @@ The Hindsight plugin installs its own Python dependencies under its declared ver
 
 The webhook HTTP server runs inside the gateway that holds the credentials. Its network, shared secret, size limit and rate limit reduce who can call it; they do not put it in a separate process or container. Its shared secret travels in a request header, so a captured request can be repeated.
 
-A central OpenCode server without a password accepts tasks from any caller that reaches it. The network must contain only callers intended to control that server, or a proxy must add its server password. [Development with OpenCode](#development-with-opencode) explains the setup.
+A central OpenCode 1 server without a password accepts tasks from any caller that reaches it. The network must contain only callers intended to control that server, or a proxy must add its server password. OpenCode 2 always requires a password, so its proxy is required. [Development with OpenCode](#development-with-opencode) explains the setup.
 
 
 ### Docker secrets
 
 The gateway converts each file in `/run/secrets/` into an environment variable. It uppercases the filename and replaces dashes with underscores. For example, `hermes_sandbox_ssh_private_key` becomes `HERMES_SANDBOX_SSH_PRIVATE_KEY`.
 
-The dashboard applies the same conversion through its s6 initialization. Its password or password hash and session secret can therefore come from Docker secrets without appearing in the container's configured environment. The username remains `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`.
+The dashboard applies the same conversion through its s6 initialization. Its password or password hash and session secret can therefore come from Docker secrets without appearing in the container's configured environment. The username remains `HERMES_DASHBOARD_BASIC_AUTH_USERNAME`. The client id and client secret of the sign-in at an identity provider come the same way, as the secrets `hermes_dashboard_oidc_client_id` and `hermes_dashboard_oidc_client_secret`.
 
 The gateway strips trailing line breaks from a secret file and preserves line breaks inside it. The dashboard follows the same rule. The configuration reference lists the variables used by each service.
 
@@ -210,6 +210,47 @@ The reverse proxy forwards the original path without `stripprefix` middleware or
 
 An invalid `HERMES_BASE_PATH` stops dashboard startup with an error naming that variable. A valid value starts with `/` and contains path segments made of letters, digits and `. _ ~ -`. Values such as `hermes`, `/a b` and `/x/../y` are rejected.
 
+### Dashboard sign-in
+
+The dashboard signs its users in at an OpenID Connect identity provider such as Authentik. Opening the dashboard sends the browser straight to the identity provider; after the sign-in there, the browser returns into the dashboard signed in as that user, and the dashboard shows no form of its own. Dashboard and identity provider use the authorization code flow with PKCE. Issuer and client id switch the sign-in on and the password login off, even when the password login's user name and password stay set.
+
+| Variable | Default | Description |
+|---|---|---|
+| `HERMES_DASHBOARD_OIDC_ISSUER` | *(empty)* | Issuer of the identity provider, such as `https://auth.example.org/application/o/hermes/` for the Authentik application `hermes`; the dashboard reads the discovery document below it |
+| `HERMES_DASHBOARD_OIDC_CLIENT_ID` | *(empty)* | Client id of the dashboard at the identity provider; or the Docker secret `hermes_dashboard_oidc_client_id` |
+| `HERMES_DASHBOARD_OIDC_CLIENT_SECRET` | *(empty)* | Client secret of a confidential client; empty: a public client. Pass it as the Docker secret `hermes_dashboard_oidc_client_secret`: `docker inspect` shows the variable with its value, and the shipped `docker-compose.yml` passes no such variable |
+| `HERMES_DASHBOARD_OIDC_SCOPES` | `openid profile email` | Scopes the dashboard requests |
+| `HERMES_DASHBOARD_OIDC_ALLOW_HTTP_ISSUER` | *(empty)* | `true` admits an http issuer and the http addresses on its scheme, host and port; empty or `false`: the identity provider must use https, `localhost`, `127.0.0.1` and `::1` excepted; any other value stops the start with an error naming the setting, with an http or an https issuer |
+
+The identity provider registers `<dashboard address>/auth/callback` as the redirect address, such as `http://swarm-01/hermes/auth/callback` for a dashboard below `/hermes`. Unless upstream's `HERMES_DASHBOARD_PUBLIC_URL` is set, the dashboard builds this address from the `Host` header of the request and its base path, so the reverse proxy forwards the original host. The dashboard reaches the issuer itself, at the address the browser uses, to read the discovery document, exchange the code and fetch the signing keys.
+
+The dashboard admits every user the identity provider signs in for this client, and Hermes has one owner: everybody who signs in acts as that owner, with the same chats, memory, agent and terminal. The user's name only names the session. Who may sign in is therefore set at the identity provider; in Authentik, bind the application to the group of the intended people. The dashboard takes the user from the claim `sub`, the display name from `name`, and the email address from `email`.
+
+The session needs no secret of the dashboard: its cookie holds the ID token of the identity provider, which the dashboard checks against the identity provider's signing keys on every request. A signed-in browser therefore stays signed in when the dashboard restarts, until the ID token expires; in Authentik, the access token validity of the provider sets that lifetime. `HERMES_DASHBOARD_BASIC_AUTH_SECRET` belongs to the password login only.
+
+A swarm service below `/hermes`, signing in at Authentik below `/auth` on the same host over plain http:
+
+```yaml
+services:
+  hermes-dashboard:
+    image: mwaeckerlin/hermes:dashboard
+    command: ["dashboard", "--host", "0.0.0.0"]
+    environment:
+      HERMES_HOME: /opt/data
+      HERMES_BASE_PATH: /hermes
+      HERMES_DASHBOARD_OIDC_ISSUER: http://swarm-01/auth/application/o/hermes/
+      HERMES_DASHBOARD_OIDC_ALLOW_HTTP_ISSUER: "true"
+    secrets:
+      - hermes_dashboard_oidc_client_id
+      - hermes_dashboard_oidc_client_secret
+```
+
+In Authentik, the matching OAuth2/OpenID provider has the client type confidential, the strict redirect URI `http://swarm-01/hermes/auth/callback`, the scopes `openid`, `profile` and `email`, and a signing key such as `authentik Self-signed Certificate`, because the dashboard accepts ID tokens signed with RSA or ECDSA keys only; its application has the slug `hermes`.
+
+The dashboard refuses an http issuer without `HERMES_DASHBOARD_OIDC_ALLOW_HTTP_ISSUER=true`, and without another sign-in it then does not start: the password login does not take the place of the refused sign-in. The start output names the refused address, or the setting with its value.
+
+Security trade-off: over http, the client secret, the authorization code, the tokens between dashboard and identity provider and the session cookies travel in clear text, and anybody who reads the network traffic can take over the session. The dashboard sets the session cookies without the `Secure` flag when the request arrives over http, so the sign-in works there. The setting therefore stays off by default, and it admits http only on the scheme, host and port of the configured issuer, so a discovery document that names another http host for any of its addresses is refused. This includes the revocation address, to which the dashboard sends the refresh token and the client secret when the user signs out. Upstream accepts http on `localhost`, `127.0.0.1` and `::1` with any issuer. Use it only on a network where nobody untrusted reads the traffic, and prefer https.
+
 ### Forge MCP servers
 
 The agent reaches GitHub, Gitea and GitLab through MCP servers that hold the tokens; the sandbox gets their addresses and no token. The sandbox entrypoint exports every address that is set to `/etc/environment`, so the non-root SSH user can read it, and leaves out every address that is unset or empty. The sandbox reaches a server over a network it shares with it, such as `sandbox-mcp-github`.
@@ -225,7 +266,7 @@ The agent reaches GitHub, Gitea and GitLab through MCP servers that hold the tok
 The shipped `opencode-delegation` skill instructs the agent to hand software development to [OpenCode](https://opencode.ai). It selects one of two locations:
 
 - In the sandbox, OpenCode works on the agent's checkout with its tools and Docker. It comes with [mwaeckerlin/sandbox-base](https://github.com/mwaeckerlin/sandbox-base). The service `hermes-opencode-gateway`, using `mwaeckerlin/opencode:gateway`, adds credentials for LiteLLM models and Hindsight banks. The agent runs `opencode run "<task>"` in the checkout. The skill selects this mode by default when `OPENCODE_GATEWAY_URL` is set.
-- On the central [OpenCode server](https://github.com/mwaeckerlin/opencode), work takes place in the server's workspace and can be followed in its web interface. `opencode-delegate "<task>"` sends the task through the HTTP API, waits for the answer and prints it with the session ID. `--session <id>` continues that session. The skill selects this mode when the user wants to follow or take over the work in a browser, or when no sandbox gateway is configured. The helper addresses the measured OpenCode 1.18 behavior in which `opencode run --attach` produced no answer text without a terminal.
+- On the central [OpenCode server](https://github.com/mwaeckerlin/opencode), work takes place in the server's workspace and can be followed in its web interface. `opencode-delegate "<task>"` sends the task through the HTTP API, waits for the answer and prints it with the session ID. `--session <id>` continues that session. The helper asks the server for its version first: a server of OpenCode 2 gets the API below `/api`, an older server of OpenCode 1 the API of OpenCode 1. With OpenCode 2 the task goes with an id of its own, and the helper prints the answer to that message, also when somebody else prompts the same session in the browser just before or after it, and without waiting for the end of that later task. The answer also takes in what the task gets back from a background job while it runs, such as the result of a subagent. A prompt that the browser sends into the running task ends that task's answer for the helper, which then prints the newest text before that prompt. A notification that another client queues after the task counts toward the task's answer, and work that a background job hands back after the task has ended is not waited for. The skill selects this mode when the user wants to follow or take over the work in a browser, or when no sandbox gateway is configured. The helper addresses the measured OpenCode 1.18 behavior in which `opencode run --attach` produced no answer text without a terminal.
 
 | Variable | Required | Description |
 |---|---|---|
@@ -235,11 +276,11 @@ The shipped `opencode-delegation` skill instructs the agent to hand software dev
 | `HINDSIGHT_SHARED_BANK` | no | Memory bank shared by all agents, MCP server `hindsight-shared` of the OpenCode in the sandbox; set on the sandbox service; empty: none |
 | `HINDSIGHT_OWN_BANK` | no | Memory bank of this agent, MCP server `hindsight-own` of the OpenCode in the sandbox; set on the sandbox service; empty: none |
 | `HERMES_OPENCODE_URL` | no | URL of the central OpenCode server (port 4096), e.g. `http://opencode-sandbox:4096`; set on the sandbox service, whose entrypoint exports it to `/etc/environment`; empty: no delegation |
-| `HERMES_OPENCODE_TIMEOUT` | no | Seconds `opencode-delegate` waits for OpenCode's answer before it gives up with a message (default `7200`); set on the sandbox service like the URL |
+| `HERMES_OPENCODE_TIMEOUT` | no | Seconds the whole `opencode-delegate` command waits for OpenCode's answer before it gives up with a message (default `7200`), a whole number from 1 to 999999999; set on the sandbox service like the URL |
 
 The service `hermes-opencode-gateway` takes `LITELLM_URL` and `HINDSIGHT_URL`, which default to `http://litellm:4000` and `http://hindsight:8888`. Its key files are `LITELLM_API_KEY_FILE` and `HINDSIGHT_API_KEY_FILE`. The sample connects it only to `sandbox-opencode-gateway`; the deployment must also connect the upstream services or provide reachable upstream addresses and the required secret mounts.
 
-The sandbox reaches the central server directly, so it shares a network with it, and nothing else of the stack needs to. OpenCode's optional password (`OPENCODE_SERVER_PASSWORD_FILE` on the server) never belongs into the sandbox, because the agent could read it there. Without a password, whoever reaches port 4096 controls OpenCode, so the network between the sandboxes and OpenCode is joined by nothing else. Where that network is not closed, put a proxy in front of OpenCode that adds the password as HTTP basic auth (user `opencode`), and point `HERMES_OPENCODE_URL` at the proxy.
+The sandbox reaches the central server directly, so it shares a network with it, and nothing else of the stack needs to. OpenCode's password (`OPENCODE_SERVER_PASSWORD_FILE` on the server of mwaeckerlin/opencode, `OPENCODE_PASSWORD` on a plain OpenCode 2 server) never belongs in the sandbox, because the agent could read it there. OpenCode 1 runs without a password unless one is set; then whoever reaches port 4096 controls OpenCode, so the network between the sandboxes and OpenCode is joined by nothing else. OpenCode 2 always asks for a password and generates a new one at every start when none is set. For OpenCode 2, and wherever the network between the sandboxes and OpenCode is not closed, give the server a fixed password, put a proxy in front of OpenCode that adds it as HTTP basic auth (user `opencode`), and point `HERMES_OPENCODE_URL` at the proxy. Without the proxy, `opencode-delegate` ends with exit code 5 and names the missing proxy.
 
 ### LLM providers
 
@@ -745,14 +786,15 @@ npm test           # resumes the suite through its journal (tests/regression.mjs
 npm run build:doc  # regenerate doc/ diagrams from README.md and ARCHITECTURE.md
 ```
 
-The test registry is [TESTS.md](TESTS.md). `npm test` uses `tests/regression.mjs` to select the groups due under its journal and their prerequisites, including the required image builds. The suite contains these checks:
+The test registry is [TESTS.md](TESTS.md). `npm test` uses `tests/regression.mjs` to select the groups due under its journal and their prerequisites, including the required image builds. The pipeline runs the same groups in five ranges, `npm run test:range:contracts`, `test:range:e2e`, `test:range:base-path`, `test:range:oidc` and `test:range:opencode`, which test the images of `npm run build` without building them. The suite contains these checks:
 
-- Documentation, Compose wiring and runner locking: `tests/docs-contract.sh`, `tests/compose-contract.sh` and `test:lock`.
+- Documentation, Compose wiring, the pipeline's test ranges and runner locking: `tests/docs-contract.sh`, `tests/compose-contract.sh`, `tests/pipeline-contract.sh` and `test:lock`.
 - The Python packages of the browser tests: `pip-audit` in a throwaway container, through `tests/audit.sh` (`npm run test:audit`).
 - Frontend tests for the TODO, pairing and subscriptions plugins.
-- Python tests in the image derived from the gateway, through `test/docker-compose.yml`: configuration rendering, TODO storage and API, pairing API, keyless LiteLLM requests, base path parsing, routing and startup hook, and the subscription URL, startup validation, dashboard API and gateway plugin.
+- Python tests in the image derived from the gateway, through `test/docker-compose.yml`: configuration rendering, TODO storage and API, pairing API, keyless LiteLLM requests, base path parsing, routing and startup hook, the sign-in patch, and the subscription URL, startup validation, dashboard API and gateway plugin.
 - Real Hindsight memory through `tests/run-e2e.sh`, with credentials added by a proxy or held in the gateway.
 - Dashboard navigation and login at the root and below `/hermes`, through Traefik without StripPrefix, on a network without internet access. `tests/run-base-path.sh` runs Chromium and Firefox, checks the page's request paths and verifies the subscription banner with and without its setting.
+- The sign-in at Authentik over plain http, below `/hermes` behind Traefik, through `tests/run-oidc.sh`: Chromium and Firefox open the dashboard, sign in at Authentik and return without a form; the password login is off, forged callbacks are refused, and without its setting the dashboard refuses the http issuer.
 - Alert delivery and subscription failure messages through `tests/run-alert.sh`, using ntfy as the chat and a LiteLLM service whose subscription model requests fail.
 - Secret isolation through `tests/run-isolation.sh`, with the real agent searching for planted markers.
 - Central OpenCode delegation and sandbox OpenCode through its gateway, in `tests/opencode-delegation.sh` and `tests/opencode-local.sh`.
@@ -772,7 +814,7 @@ The [inspected Hermes manifest](https://github.com/NousResearch/hermes-agent/blo
 
 ### Images and tags
 
-The stack builds three images, `mwaeckerlin/hermes:gateway`, `mwaeckerlin/hermes:dashboard` and `mwaeckerlin/hermes:sandbox`. The gateway and the dashboard build on `nousresearch/hermes-agent:latest`, the upstream Hermes this stack runs; the sandbox builds on `mwaeckerlin/sandbox-base`. The GitHub workflow `.github/workflows/docker.yml` calls the shared workflow of [mwaeckerlin/scratch](https://github.com/mwaeckerlin/scratch) on every push to `master`, and every hour it checks whether a parent image or a download changed or an image is a week old and then builds as well: it builds each image natively for amd64 and arm64 with `docker compose build`, runs `npm test`, and publishes one multi-platform image per tag. Every image is published under its tag, its tag with the build date, its tag with the version, and its tag with version and date. The gateway at version 1.0.2, built on 26 September 2026, carries these tags:
+The stack builds three images, `mwaeckerlin/hermes:gateway`, `mwaeckerlin/hermes:dashboard` and `mwaeckerlin/hermes:sandbox`. The gateway and the dashboard build on `nousresearch/hermes-agent:latest`, the upstream Hermes this stack runs; the sandbox builds on `mwaeckerlin/sandbox-base`. The GitHub workflow `.github/workflows/docker.yml` calls the shared workflow of [mwaeckerlin/scratch](https://github.com/mwaeckerlin/scratch) on every push to `master`, and every hour it checks whether a parent image or a download changed or an image is a week old and then builds as well: it builds each image natively for amd64 and arm64 with `docker compose build`, tests the pushed images in one job per test range and architecture, and publishes one multi-platform image per tag. Every image is published under its tag, its tag with the build date, its tag with the version, and its tag with version and date. The gateway at version 1.0.2, built on 26 September 2026, carries these tags:
 
 | Tag | Moves |
 | --- | --- |
@@ -793,6 +835,14 @@ Upstream already serves the dashboard below a path when a proxy strips that path
 - **Requests** (`BasePathApp`, an ASGI application): every HTTP request and websocket below the base path reaches the dashboard without the base path and with `X-Forwarded-Prefix` set to it; the client's own header of that name is dropped. A root-absolute `Location`, or one on the host of the request, that does not lie below the base path gets it in front. The bare path is answered with a redirect to its slash form. Requests outside the base path reach the dashboard unchanged.
 - **Preload helper** (the dashboard bundle in `$HERMES_WEB_DIST/assets`): upstream builds its bundle with Vite for the base `/`. A page the dashboard loads on demand, such as Pairing, is imported relative to its chunk and lands below the base path, but Vite's preload helper first preloads the page and its dependencies from `"/" + file`, its `assetsURL` function, which `X-Forwarded-Prefix` does not reach. The build replaces that function with one that puts `window.__HERMES_BASE_PATH__`, the prefix the page carries, in front; at the root that value is empty and the URLs stay as before.
 - **Build check** (`files/base-path/install-hook.py`, run by `Dockerfile.dashboard`): counts the texts of upstream the mechanism relies on, the reading of `X-Forwarded-Prefix` and the prefix written into the page and into the login redirect, and stops the build with the file and the text when upstream changed them. It patches the preload helper only when the scripts of the bundle carry it exactly once, and otherwise stops the build with the count and the files. It then installs the `.pth` file and starts a fresh Python of the virtualenv once with and once without `HERMES_BASE_PATH`, to check that uvicorn serves through `BasePathApp` in the first case only.
+
+### Sign-in mechanism
+
+Upstream ships the OpenID Connect provider `self-hosted` and the password provider `basic` as plugins of the dashboard. With exactly one sign-in provider that has no password form, the dashboard sends a browser without a session straight to that provider's login. Upstream sets the session cookies without `Secure` on a request over http. Two of its checks stand in the way of a sign-in at Authentik over http, and the image changes both:
+
+- **http issuer** (`plugins/dashboard_auth/self_hosted`): `_require_https_or_loopback()` refuses every http address outside `localhost`, for the issuer and for the authorization, token and key addresses of the discovery document. Upstream does not check the revocation address, to which it sends the refresh token and the client secret at sign-out; the image applies the same check to it. The patched function first calls `require_valid_setting()` of `files/dashboard-oidc/hermes_dashboard_oidc.py`, which makes the provider fail as a configuration error when `HERMES_DASHBOARD_OIDC_ALLOW_HTTP_ISSUER` holds a value other than `true` or `false`, also beside an https issuer. Before it refuses an http address, it asks `admits_http()`, which admits it only while the setting is `true`, the issuer is http, and the address has the issuer's scheme, host and port. A refusal prints its reason to the start output, because upstream writes it to its log file alone.
+- **Password login** (`plugins/dashboard_auth/basic`): `_settings()` first asks `basic_login_off()`, and skips the provider while issuer and client id are set, from the environment or from `dashboard.oauth.self_hosted` in `config.yaml`. With the sign-in at the identity provider configured, the password provider is never registered, also when the identity provider is refused.
+- **Build check** (`files/dashboard-oidc/install.py`, run by `Dockerfile.dashboard`): counts the three upstream texts it changes and stops the build with the file and the count when one does not stand exactly once, before it changes any file. It then installs `hermes-dashboard-oidc.pth`, which puts the module on the path of the virtualenv, and starts a fresh Python of the virtualenv four times to check that the patched plugins admit the http issuer only with the setting, refuse every issuer on a malformed setting, refuse an http address of another host, also as the revocation address of a discovery document, and skip the password login only while issuer and client id are set.
 
 ### Architecture
 

@@ -41,6 +41,7 @@ writeFileSync(join(WORK, "package.json"), JSON.stringify({
     "test:python": "node -e 0",
     "test:e2e": "node -e 0",
     "test:base-path": "node -e 0",
+    "test:oidc": "node -e 0",
     "test:isolation": "node -e 0",
     "test:opencode": "node -e 0",
     "test:mcp": "node -e 0",

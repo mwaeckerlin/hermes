@@ -17,7 +17,7 @@ services:
         GATEWAY_IMAGE: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
         DASHBOARD_IMAGE: ${HERMES_DASHBOARD_IMAGE:?run the stack through the runners of tests/}
     image: ${HERMES_TEST_IMAGE:?run the stack through the runners of tests/}
-    command: ["tests", "--ignore=tests/e2e", "--ignore=tests/e2e_key", "--ignore=tests/isolation", "--ignore=tests/base-path", "--ignore=tests/alert", "--ignore=tests/alert_network", "--ignore=tests/alert_undeliverable", "--ignore=tests/dashboard_network"]
+    command: ["tests", "--ignore=tests/e2e", "--ignore=tests/e2e_key", "--ignore=tests/isolation", "--ignore=tests/base-path", "--ignore=tests/oidc", "--ignore=tests/alert", "--ignore=tests/alert_network", "--ignore=tests/alert_undeliverable", "--ignore=tests/dashboard_network"]
     network_mode: none
 
   # Hindsight memory end to end: a real Hindsight server that demands a key,

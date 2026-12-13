@@ -5,7 +5,8 @@
 // the same time, never two on the same compose project, and a second one starts
 // only while MemAvailable of /proc/meminfo stays at REGRESSION_MEMORY_RESERVE_GB
 // (default 8) or more after its need, the peak `docker stats --no-stream`
-// measured for it in an earlier run, else its estimate below.
+// measured for it in an earlier run, else its estimate below. On a CI runner
+// (CI=true) one group runs at a time.
 //
 // The journal (REGRESSION_JOURNAL, default build/regression.json) records every
 // running group before it starts and its result, with the identity of the
@@ -36,6 +37,7 @@ const CASES = [
   { id: "python", script: "test:python", requires: ["build-test"], stack: "hermes-test", memoryGB: 1 },
   { id: "e2e", script: "test:e2e", requires: ["build-test"], stack: "hermes-test", memoryGB: 3 },
   { id: "base-path", script: "test:base-path", requires: ["build"], stack: "hermes-base-path", memoryGB: 3 },
+  { id: "oidc", script: "test:oidc", requires: ["build"], stack: "hermes-oidc", memoryGB: 4 },
   { id: "isolation", script: "test:isolation", requires: ["build-test"], stack: "hermes-test", memoryGB: 3 },
   { id: "opencode", script: "test:opencode", requires: ["build"], stack: "hermes-opencode", memoryGB: 2 },
   { id: "mcp", script: "test:mcp", requires: ["build"], stack: "hermes-mcp-servers", memoryGB: 2 },
@@ -44,14 +46,26 @@ const CASES = [
 const IDS = CASES.map((c) => c.id);
 const JOURNAL = resolve(process.env.REGRESSION_JOURNAL?.trim() || "build/regression.json");
 const LOCK = `${JOURNAL}.lock`;
-const WORKERS = Math.min(2, Math.max(1, Number(process.env.REGRESSION_WORKERS || 2) || 2));
-const RESERVE_GB = Number(process.env.REGRESSION_MEMORY_RESERVE_GB || 8) || 8;
+// on a CI runner one group at a time: the admission measures MemAvailable when
+// a group starts, before the group that started just before it has grown to
+// its need, and a CI runner has no memory to spare for two growing stacks; each
+// pipeline job runs one range, so the cost is small
+const WORKERS = process.env.CI === "true" ? 1 : Math.min(2, Math.max(1, Number(process.env.REGRESSION_WORKERS || 2) || 2));
+// the memory that stays free beside the groups for the programs beside the run
+const RESERVE_GB = reserveGB(process.env.REGRESSION_MEMORY_RESERVE_GB);
 // the memory of a running stack is sampled this often; a sample costs one docker call
 const SAMPLE_MS = 30_000;
 
 function fail(message) {
   console.error(`regression: ${message}`);
   process.exit(2);
+}
+
+function reserveGB(raw) {
+  if (raw === undefined || raw.trim() === "") return 8;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) fail(`REGRESSION_MEMORY_RESERVE_GB is '${raw}'; it must be a number of gigabytes, 0 or more`);
+  return value;
 }
 
 function option(name) {

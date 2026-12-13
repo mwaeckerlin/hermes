@@ -9,13 +9,18 @@
 HERMES_ROOT="$(dirname "$(dirname "$(realpath "${BASH_SOURCE[0]}")")")"
 E2E_OWNER="$(printf '%s' "${HERMES_ROOT}" | sha256sum | cut -c1-8)"
 export E2E_OWNER
-# the test image of test/docker-compose.yml, one per checkout
-export HERMES_TEST_IMAGE="hermes-test:${E2E_OWNER}"
 # the product images under test, built by `npm run build:check` under the tags
-# of this checkout, so a build of another checkout cannot replace them
-export HERMES_GATEWAY_IMAGE="mwaeckerlin/hermes:gateway-check-${E2E_OWNER}"
-export HERMES_DASHBOARD_IMAGE="mwaeckerlin/hermes:dashboard-check-${E2E_OWNER}"
-export HERMES_SANDBOX_IMAGE="mwaeckerlin/hermes:sandbox-check-${E2E_OWNER}"
+# of this checkout, so a build of another checkout cannot replace them; the
+# images of HERMES_PRODUCT_IMAGES (tests/build-check.sh) and the test image on
+# them get tags of their own, so the range scripts never replace the images
+# `npm test` built
+_hermes_kind=$([[ -n "${HERMES_PRODUCT_IMAGES:-}" ]] && echo pulled || echo check)
+# the test image of test/docker-compose.yml, one per checkout
+export HERMES_TEST_IMAGE="hermes-test:$([[ ${_hermes_kind} == pulled ]] && echo pulled-)${E2E_OWNER}"
+export HERMES_GATEWAY_IMAGE="mwaeckerlin/hermes:gateway-${_hermes_kind}-${E2E_OWNER}"
+export HERMES_DASHBOARD_IMAGE="mwaeckerlin/hermes:dashboard-${_hermes_kind}-${E2E_OWNER}"
+export HERMES_SANDBOX_IMAGE="mwaeckerlin/hermes:sandbox-${_hermes_kind}-${E2E_OWNER}"
+unset _hermes_kind
 
 # stack_use <name>: the project of the stack <name> of this checkout, under its lock
 stack_use() {

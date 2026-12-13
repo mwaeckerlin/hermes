@@ -29,13 +29,19 @@ spawnSync("git", ["init", "-q"], { cwd: WORK });
 writeFileSync(join(WORK, "source.txt"), "state A\n");
 // the fake npm: `npm run <script>` appends the script to the record; for the
 // script control.json names under `write`, it writes the given text into
-// source.txt while the group runs
+// source.txt while the group runs; with `timeline`, it runs for `sleepMs` and
+// appends its start and its end, each with the millisecond, to that file
 writeFileSync(join(BIN, "npm"), `#!/usr/bin/env node
 const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
 const script = process.argv[3];
 appendFileSync(${JSON.stringify(RECORD)}, script + "\\n");
 const control = JSON.parse(readFileSync(${JSON.stringify(CONTROL)}, "utf8"));
 if (control.write && control.write.script === script) writeFileSync("source.txt", control.write.text);
+if (control.timeline) {
+  appendFileSync(control.timeline, "start " + script + " " + Date.now() + "\\n");
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, control.sleepMs);
+  appendFileSync(control.timeline, "end " + script + " " + Date.now() + "\\n");
+}
 `);
 chmodSync(join(BIN, "npm"), 0o755);
 const env = { ...process.env, PATH: `${BIN}:${process.env.PATH}`, REGRESSION_JOURNAL: JOURNAL, REGRESSION_WORKERS: "1", REGRESSION_MEMORY_RESERVE_GB: "0" };
@@ -74,6 +80,39 @@ console.log("==> Source contract: tests/regression.mjs");
 try {
   const docs = scriptOf("docs");
   const unit = scriptOf("unit");
+
+  // a malformed memory reserve stops the run with its name, before any group
+  const malformed = spawnSync("node", [REGRESSION, "--list"], { env: { ...env, REGRESSION_MEMORY_RESERVE_GB: "8GB" }, encoding: "utf8" });
+  check("malformed_memory_reserve_is_named", malformed.status === 2 && malformed.stderr.includes("REGRESSION_MEMORY_RESERVE_GB is '8GB'"),
+    `exit ${malformed.status}: ${malformed.stdout}${malformed.stderr}`);
+
+  // on a CI runner one group runs at a time, also with REGRESSION_WORKERS=2 and
+  // no memory reserve; the same run without CI starts two groups together,
+  // which shows that the timeline catches an overlap. Each run has a journal
+  // of its own, so every group runs
+  const TIMELINE = join(ROOT, "timeline.log");
+  const concurrency = (ci) => {
+    writeFileSync(CONTROL, JSON.stringify({ timeline: TIMELINE, sleepMs: 300 }));
+    writeFileSync(RECORD, "");
+    writeFileSync(TIMELINE, "");
+    const result = spawnSync("node", [REGRESSION], { cwd: WORK, encoding: "utf8",
+      env: { ...env, CI: ci, REGRESSION_WORKERS: "2", REGRESSION_MEMORY_RESERVE_GB: "0", REGRESSION_JOURNAL: join(ROOT, `concurrency-${ci || "none"}`, "regression.json") } });
+    // the most groups running at once; at the same millisecond an end counts before a start
+    const events = readFileSync(TIMELINE, "utf8").split("\n").filter(Boolean).map((line) => line.split(" "))
+      .sort((a, b) => Number(a[2]) - Number(b[2]) || Number(a[0] === "start") - Number(b[0] === "start"));
+    let open = 0;
+    let peak = 0;
+    for (const [what] of events) {
+      open += what === "start" ? 1 : -1;
+      peak = Math.max(peak, open);
+    }
+    evidence.push(`--- concurrency with CI='${ci}': exit ${result.status}, ${events.length / 2} groups, at most ${peak} at once`);
+    return { status: result.status, peak, groups: events.length / 2, output: `${result.stdout}${result.stderr}` };
+  };
+  const local = concurrency("");
+  const ci = concurrency("true");
+  check("ci_runs_one_group_at_a_time", local.peak === 2 && ci.status === 0 && ci.groups === all.length && ci.peak === 1,
+    `without CI at most ${local.peak} at once; with CI=true exit ${ci.status}, ${ci.groups} groups, at most ${ci.peak} at once: ${ci.output.slice(-400)}`);
 
   // unchanged files: every group passes, the run is approved, and the next run
   // has nothing left to do

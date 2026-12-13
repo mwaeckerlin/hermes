@@ -77,6 +77,9 @@ export PATH="${WORK}/bin:${PATH}"
 export FAKE_DOCKER_LOG="${WORK}/docker.log"
 export FAKE_OWNER="${OWNER}"
 export E2E_LOCK_DIR="${WORK}/locks"
+# the range scripts of package.json set it for the whole regression; the
+# build cases below set it themselves where they test it
+unset HERMES_PRODUCT_IMAGES
 
 # a command of the fake log that changes a stack
 _changed() { grep -q -E '^compose .* (down|up|run|build|rm|kill|start|restart|exec)' "${FAKE_DOCKER_LOG}"; }
@@ -130,7 +133,7 @@ for kind in volume network; do
 done
 
 # every runner keeps a stack it cannot list, or one with a container of another owner
-for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh mcp-servers.sh opencode-local.sh run-swarm.sh audit.sh; do
+for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh run-oidc.sh mcp-servers.sh opencode-local.sh run-swarm.sh audit.sh; do
     for listing in fail foreign unlabelled own_then_unlabelled; do
         _runner "${listing}" "${runner}"
         if [[ ${STATUS} -ne 0 ]] && ! _changed && [[ "${OUTPUT}" == *"could not be listed"* || "${OUTPUT}" == *"another owner, or of none"* ]]; then
@@ -142,7 +145,7 @@ for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh mcp-serv
 done
 
 # a down that fails ends the runner, and nothing is built or started after it
-for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh mcp-servers.sh opencode-local.sh run-swarm.sh audit.sh; do
+for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh run-oidc.sh mcp-servers.sh opencode-local.sh run-swarm.sh audit.sh; do
     : > "${FAKE_DOCKER_LOG}"
     OUTPUT=$(FAKE_PS=own FAKE_DOWN=fail bash "${ROOT}/tests/${runner}" 2>&1)
     STATUS=$?
@@ -180,7 +183,7 @@ else
     _fail "clean_removal_keeps_a_green_run_green" "exit ${STATUS}: ${OUTPUT}"
 fi
 # every runner of a compose stack removes it through stack_exit
-for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh mcp-servers.sh opencode-local.sh run-swarm.sh audit.sh; do
+for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh run-oidc.sh mcp-servers.sh opencode-local.sh run-swarm.sh audit.sh; do
     if grep -q "stack_exit" "${ROOT}/tests/${runner}"; then
         _pass "${runner%.sh}_removes_its_stack_through_stack_exit"
     else
@@ -197,6 +200,19 @@ if [[ $? -eq 0 ]] && grep -q "^compose -f docker-compose.yml -f tests/check-imag
     _pass "build_check_builds_the_three_images_with_the_override_of_the_checkout"
 else
     _fail "build_check_builds_the_three_images_with_the_override_of_the_checkout" "${OUTPUT}; $(cat "${FAKE_DOCKER_LOG}")"
+fi
+# with HERMES_PRODUCT_IMAGES, as in the test jobs of the pipeline, the pulled
+# images get tags of the checkout of their own, apart from the images of
+# `npm test`, and nothing is built
+: > "${FAKE_DOCKER_LOG}"
+OUTPUT=$(HERMES_PRODUCT_IMAGES=registry.invalid/hermes bash "${ROOT}/tests/build-check.sh" 2>&1)
+if [[ $? -eq 0 ]] && ! grep -q " build " "${FAKE_DOCKER_LOG}" \
+    && grep -q "^tag registry.invalid/hermes:gateway mwaeckerlin/hermes:gateway-pulled-${OWNER} " "${FAKE_DOCKER_LOG}" \
+    && grep -q "^tag registry.invalid/hermes:dashboard mwaeckerlin/hermes:dashboard-pulled-${OWNER} " "${FAKE_DOCKER_LOG}" \
+    && grep -q "^tag registry.invalid/hermes:sandbox mwaeckerlin/hermes:sandbox-pulled-${OWNER} " "${FAKE_DOCKER_LOG}"; then
+    _pass "build_check_tags_the_pulled_images_and_builds_nothing"
+else
+    _fail "build_check_tags_the_pulled_images_and_builds_nothing" "${OUTPUT}; $(cat "${FAKE_DOCKER_LOG}")"
 fi
 IMAGES=$(cd "${ROOT}" && bash -c 'source tests/stack.sh; "$1" compose --env-file /dev/null -f docker-compose.yml -f tests/check-images.yml config --images' _ "${REAL_DOCKER}" 2>&1)
 IMAGES_STATUS=$?
@@ -236,8 +252,9 @@ _label_check() {
     local docker="$1" file json status found
     UNLABELLED=""
     LABEL_FAILURE=""
-    for file in test/docker-compose.yml tests/mcp-servers.yml tests/opencode-local.yml tests/base-path/docker-compose.yml tests/audit/docker-compose.yml; do
-        json=$(cd "${ROOT}" && bash -c 'source tests/stack.sh; "$1" compose --env-file /dev/null -f "$2" config --format json' _ "${docker}" "${file}" 2>&1)
+    for file in test/docker-compose.yml tests/mcp-servers.yml tests/opencode-local.yml tests/base-path/docker-compose.yml tests/oidc/docker-compose.yml tests/audit/docker-compose.yml; do
+        # AUTHENTIK_VERSION: tests/oidc/docker-compose.yml requires it to be set, as tests/run-oidc.sh does
+        json=$(cd "${ROOT}" && bash -c 'source tests/stack.sh; export AUTHENTIK_VERSION=; "$1" compose --env-file /dev/null -f "$2" config --format json' _ "${docker}" "${file}" 2>&1)
         status=$?
         if [[ ${status} -ne 0 ]]; then
             LABEL_FAILURE+=" ${file}: docker compose config ended with ${status}"

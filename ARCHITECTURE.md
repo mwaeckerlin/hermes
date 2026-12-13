@@ -15,7 +15,7 @@ The gateway runs the [agent runtime](#agent-runtime) and holds its model and cha
 
 ### 1.1 Requirements Overview
 
-The operator configures and starts the stack. Users talk to the agent through the dashboard or a [chat platform](#chat-platform); the agent runs commands in the sandbox and reports their results. An [alert sender](#alert-sender) can deliver a message through the gateway into a chat. The dashboard and matching subscription-model failures provide the configured login link. [FEATURES.md](FEATURES.md) describes F1 to F21.
+The operator configures and starts the stack. Users talk to the agent through the dashboard or a [chat platform](#chat-platform); the agent runs commands in the sandbox and reports their results. An [alert sender](#alert-sender) can deliver a message through the gateway into a chat. The dashboard and matching subscription-model failures provide the configured login link. [FEATURES.md](FEATURES.md) describes F1 to F22.
 
 ![hermes user story](doc/hermes-user-story.svg)
 
@@ -89,7 +89,10 @@ cloud "[[#memory-service Memory service]]" as memory
 cloud "[[#code-hosting-service Code hosting service]]" as code
 cloud "[[#development-agent Development agent server]]" as dev
 cloud "[[#alert-sender Alert sender]]" as alerts
+cloud "[[#identity-provider Identity provider]]" as idp
 user --> stack : dashboard
+user --> idp : sign-in
+stack --> idp : OpenID Connect
 user --> chat : messages
 chat --> stack : bot API
 stack --> model : prompts
@@ -115,6 +118,7 @@ alerts --> stack : signed alert
 | [Tool services](#tool-service) | HTTPS APIs for web search, images and speech, keys in the gateway | out |
 | [Alert sender](#alert-sender) | HTTP POST on port 8644 of the gateway, network `grafana-gateway`, with `webhook_secret` in `X-Gitlab-Token` | in |
 | Login page of the [model proxy](#model-proxy) | the link `LITELLM_SUBSCRIPTION_LOGIN_URL` in the dashboard and in the chat, opened by the operator's browser | out |
+| [Identity provider](#identity-provider) | OpenID Connect at `HERMES_DASHBOARD_OIDC_ISSUER`: the operator's browser signs in there, the dashboard reads discovery, token and keys there | out |
 
 ## 4. Solution Strategy
 
@@ -172,7 +176,7 @@ owner ..> gw : volume ownership
 | Service | Image | Task | Volume |
 | --- | --- | --- | --- |
 | `hermes-gateway` | `mwaeckerlin/hermes:gateway` | runs the agent, holds its credentials, renders `config.yaml`, receives alerts on port 8644 and posts the subscription login link through `subscription-login` | `hermes-data` on `/opt/data` |
-| `hermes-dashboard` | `mwaeckerlin/hermes:dashboard` | web dashboard with login, TODO and pairing plugins, the subscription login banner of the plugin `subscriptions`, optional base path | `hermes-data` on `/opt/data` |
+| `hermes-dashboard` | `mwaeckerlin/hermes:dashboard` | web dashboard with the sign-in at an [identity provider](#identity-provider) or a password login, TODO and pairing plugins, the subscription login banner of the plugin `subscriptions`, optional base path | `hermes-data` on `/opt/data` |
 | `hermes-sandbox` | `mwaeckerlin/hermes:sandbox` | SSH sandbox on `mwaeckerlin/sandbox-base`, the agent's tools and the [development agent](#development-agent) | `hermes-workspace` on `/home/somebody` |
 | `hermes-opencode-gateway` | `mwaeckerlin/opencode:gateway` | adds the keys of the [model proxy](#model-proxy) and the [memory service](#memory-service) for the [development agent](#development-agent) in the sandbox | none |
 | `hermes-dind` | `mwaeckerlin/dockindock` | rootless inner container runtime for the sandbox, TCP port 2375 | `hermes-docker` on `/docker-data` |
@@ -224,7 +228,7 @@ When a request of the agent to a model whose name starts with `HERMES_SUBSCRIPTI
 
 ### 6.4 Development Task
 
-The skill `opencode-delegation` selects the [development agent](#development-agent) in the sandbox by default. It reaches the [model proxy](#model-proxy) and [memory service](#memory-service) through `hermes-opencode-gateway`. For work followed in a browser, or when no sandbox gateway is configured, `opencode-delegate` submits the task to `HERMES_OPENCODE_URL`. The helper waits for the answer, with a default timeout of 7200s.
+The skill `opencode-delegation` selects the [development agent](#development-agent) in the sandbox by default. It reaches the [model proxy](#model-proxy) and [memory service](#memory-service) through `hermes-opencode-gateway`. For work followed in a browser, or when no sandbox gateway is configured, `opencode-delegate` submits the task to `HERMES_OPENCODE_URL`. It asks `GET /api/info` first: a server of OpenCode 2 gets its API below `/api`, any other server the API of OpenCode 1. The helper waits for the answer, with a default timeout of 7200s for the whole command.
 
 ## 7. Deployment View
 
@@ -249,13 +253,13 @@ On a swarm, the networks get `driver_opts.encrypted: "true"`, the credentials co
 
 ### 7.3 Images
 
-The shared workflow of `mwaeckerlin/scratch` builds `gateway`, `dashboard` and `sandbox` on every push to `master` and in its hourly check, natively for amd64 and arm64, runs `npm test`, and publishes each under its tag, the tag with the build date, the tag with the version and the tag with version and date on the [image registry](#image-registry).
+The shared workflow of `mwaeckerlin/scratch` builds `gateway`, `dashboard` and `sandbox` on every push to `master` and in its hourly check, natively for amd64 and arm64, tests the pushed images in one job per test range and architecture, and publishes each under its tag, the tag with the build date, the tag with the version and the tag with version and date on the [image registry](#image-registry).
 
 ## 8. Cross-cutting Concepts
 
 ### 8.1 Secrets
 
-The gateway receives its model, channel and memory credentials as Docker secrets or environment variables. The sandbox receives the SSH public key and service addresses. The keys used through its [development agent](#development-agent) remain in `hermes-opencode-gateway`. GitHub's token stays in `mcp-github`; Gitea and GitLab tokens stay in their separately deployed MCP servers. The dashboard accepts its own login credentials and session secret through Docker secrets.
+The gateway receives its model, channel and memory credentials as Docker secrets or environment variables. The sandbox receives the SSH public key and service addresses. The keys used through its [development agent](#development-agent) remain in `hermes-opencode-gateway`. GitHub's token stays in `mcp-github`; Gitea and GitLab tokens stay in their separately deployed MCP servers. The dashboard accepts its own login credentials and session secret, and the client id and client secret of its sign-in at the [identity provider](#identity-provider), through Docker secrets.
 
 ### 8.2 Configuration
 
@@ -273,9 +277,13 @@ With `HERMES_BASE_PATH`, the dashboard serves every page, asset, plugin, API cal
 
 `LITELLM_SUBSCRIPTION_LOGIN_URL` is parsed by one module, `files/subscription-login/hermes_subscription_login_url.py`, which both images put on the path of their Python environment with a `.pth` file. The dashboard's copy stops the start of its server on a malformed address, as `HERMES_BASE_PATH` does; the gateway entrypoint runs the same check before it renders `config.yaml`, and the address enables the plugin `subscription-login` there.
 
-### 8.6 Tests
+### 8.6 Dashboard Sign-in
 
-`npm test` schedules the journal's due groups: image builds, register checks, plugin and Python tests, memory, base path, isolation, OpenCode, MCP and alert end-to-end tests, the Compose contract and the `pip-audit` of the browser tests' Python packages. Source identity and prerequisite checks govern reuse and admission. The scheduler and its direct npm children share the journal lock; a separate checkout stack lock serializes each Compose stack. Cleanup checks containers, volumes and networks before removing the stack. [TESTS.md](TESTS.md) maps the registered cases and their scope.
+With `HERMES_DASHBOARD_OIDC_ISSUER` and `HERMES_DASHBOARD_OIDC_CLIENT_ID`, the dashboard signs its users in at the [identity provider](#identity-provider) through the provider `self-hosted` of the [agent runtime](#agent-runtime), and the password provider stays unregistered, so the dashboard sends a browser without a session straight there. `files/dashboard-oidc/` patches both plugins at image build time: `HERMES_DASHBOARD_OIDC_ALLOW_HTTP_ISSUER=true` admits an http issuer and the http addresses on its scheme, host and port, a revocation address of the discovery document gets the same check as the other addresses, a value of the setting other than `true` or `false` stops the start, and the build stops when upstream changed the code the patch replaces.
+
+### 8.7 Tests
+
+`npm test` schedules the journal's due groups: image builds, register checks, plugin and Python tests, memory, base path, sign-in at the identity provider, isolation, OpenCode, MCP and alert end-to-end tests, the Compose contract and the `pip-audit` of the browser tests' Python packages. Source identity and prerequisite checks govern reuse and admission. The scheduler and its direct npm children share the journal lock; a separate checkout stack lock serializes each Compose stack. Cleanup checks containers, volumes and networks before removing the stack. The pipeline runs the groups in five ranges (`npm run test:range:*`), each in a job of its own, on the images its build job pushed; `tests/pipeline-contract.sh` keeps the ranges and the groups in step. [TESTS.md](TESTS.md) maps the registered cases and their scope.
 
 ## 9. Architecture Decisions
 
@@ -303,6 +311,10 @@ The [agent runtime](#agent-runtime) rejects the body-only HMAC V1 as replayable.
 
 The plugin `subscription-login` recognises a subscription model by its name, not by the error text: the hook carries the text, but the text of an expired login comes from the plugin of the [model proxy](#model-proxy) and is not fixed.
 
+### 9.7 Sign-in Patch of the Agent Runtime
+
+The [agent runtime](#agent-runtime) refuses an http issuer and offers no setting for it, and it registers its password provider beside the provider `self-hosted`, which keeps a form in front of the [identity provider](#identity-provider). The image therefore patches both plugins at build time instead of keeping a fork of them: the patch inserts two calls into upstream functions and leaves the rest of the plugins as upstream ships them. The build counts the replaced upstream texts and stops when upstream changed them, so a new upstream version cannot silently drop the http admission or bring the password form back.
+
 ## 10. Quality Requirements
 
 ### 10.1 Quality Scenarios
@@ -314,6 +326,8 @@ The plugin `subscription-login` recognises a subscription model by its name, not
 | The stack is started without `BIND_ADDRESS` | the dashboard port lies on the loopback address of the host, and the sandbox reaches it on no address | `tests/compose-contract.sh`, `tests/run-isolation.sh` |
 | The stack is started with `BIND_ADDRESS` | the dashboard port lies on that address alone | `tests/compose-contract.sh` |
 | The dashboard is opened below `/hermes` | every request of the page stays below `/hermes` | `tests/run-base-path.sh` |
+| The dashboard with the sign-in at the identity provider is opened | the browser signs in at the identity provider and returns into the dashboard without a password form; a forged return opens no session | `tests/run-oidc.sh` |
+| The identity provider uses http and `HERMES_DASHBOARD_OIDC_ALLOW_HTTP_ISSUER` is not `true` | the dashboard refuses the issuer and does not start | `tests/run-oidc.sh` |
 | An alert arrives without the secret, or with a body-only HMAC | it is refused with 404 and reaches no chat | `tests/run-alert.sh` |
 | A subscription model fails in a conversation | the conversation receives the login link once | `tests/run-alert.sh` |
 
@@ -328,11 +342,14 @@ The plugin `subscription-login` recognises a subscription model by its name, not
 - The Python dependencies of the [memory service](#memory-service) plugin follow its version bounds. The inherited manifest of the [agent runtime](#agent-runtime) declares a 3-day release-age limit for its own dependency lock with a CA-store exception; that declaration does not establish an install-time waiting period for the plugin. The dependency-policy task remains in [TODO.md](TODO.md).
 - The central [development agent server](#development-agent) without a password trusts every container on its network.
 - The alert webhook runs inside the gateway process and can expose that process's credentials if compromised. Its shared secret travels in a header, so a captured request can be repeated (9.5).
+- Every account the [identity provider](#identity-provider) signs in for the dashboard acts as the one owner of Hermes, with the same chats, memory, agent and terminal; the binding of the application at the identity provider alone limits who that is.
+- With `HERMES_DASHBOARD_OIDC_ALLOW_HTTP_ISSUER=true`, the client secret, the authorization code, the tokens and the session cookies travel in clear text; whoever reads the network traffic can take over a session.
 
 ### 11.2 Technical Debt
 
 - `hermes-dind` runs with `privileged: true`.
 - The gateway and the dashboard build on an image outside `mwaeckerlin/…`, the image of the [agent runtime](#agent-runtime) itself.
+- The dashboard image patches two sign-in plugins of the [agent runtime](#agent-runtime) (9.7); a change of the replaced upstream code stops the build until the patch is adapted.
 
 ## 12. Glossary
 
@@ -359,6 +376,7 @@ The plugin `subscription-login` recognises a subscription model by its name, not
 <tr><td><a id="development-agent"></a>Development agent server</td><td>the coding agent, in the sandbox on the agent's own checkout and as the central server of the cluster that a user can follow in the browser</td><td colspan="2">OpenCode, open-source project</td></tr>
 <tr><td><a id="tool-service"></a>Tool service</td><td>web search, content extraction, image generation, speech and browser automation for the agent</td><td colspan="2">Exa, Firecrawl, Parallel, Tavily, fal, ElevenLabs, Browserbase, Groq</td></tr>
 <tr><td><a id="alert-sender"></a>Alert sender</td><td>the monitoring service that posts alerts to the webhook of the gateway</td><td colspan="2">Grafana Labs (Grafana), Prometheus project (Alertmanager)</td></tr>
+<tr><td><a id="identity-provider"></a>Identity provider</td><td>the self-hosted OpenID Connect service at which the operator signs in to the dashboard</td><td colspan="2">Authentik Security (authentik)</td></tr>
 <tr><td><a id="image-registry"></a>Image registry</td><td>the registry that serves the published images</td><td colspan="2">Docker, Inc.</td></tr>
 <tr><td><a id="container-engine"></a>Container engine</td><td>Docker Engine with Compose and Swarm, which runs the stack and its test stacks</td><td colspan="2">Docker, Inc.</td></tr>
 <tr><td><a id="ci-service"></a>CI service</td><td>the service that runs the workflow which builds, tests and publishes the images</td><td colspan="2">GitHub, Inc.</td></tr>

@@ -24,4 +24,7 @@ jobs:
     permissions:
       actions: write
       contents: read
+    with:
+      # one job per range and architecture, each below 15 minutes; TESTS.md gives the measured durations
+      test-jobs: '["npm run test:range:contracts", "npm run test:range:e2e", "npm run test:range:base-path", "npm run test:range:oidc", "npm run test:range:opencode"]'
     secrets: inherit

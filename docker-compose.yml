@@ -257,7 +257,9 @@ services:
     environment:
       HERMES_HOME: /opt/data
       GATEWAY_HEALTH_URL: http://hermes-gateway:8642
-      # login (required): a user name and a password hash, made with
+      # login (required): the sign-in at an OpenID Connect identity provider
+      # below, or the password login of one user here. Password login: a user
+      # name and a password hash, made with
       # python3 -c "from plugins.dashboard_auth.basic import hash_password; print(hash_password('…'))"
       # inside the image; HERMES_DASHBOARD_BASIC_AUTH_PASSWORD takes a plain
       # password instead. The secret keeps sessions valid across restarts.
@@ -267,6 +269,17 @@ services:
       HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH:
       HERMES_DASHBOARD_BASIC_AUTH_PASSWORD:
       HERMES_DASHBOARD_BASIC_AUTH_SECRET:
+      # sign-in at an OpenID Connect identity provider such as Authentik:
+      # issuer and client id switch it on and the password login off; the
+      # client id can come as the Docker secret hermes_dashboard_oidc_client_id,
+      # and the client secret of a confidential client comes as the Docker
+      # secret hermes_dashboard_oidc_client_secret, so docker inspect does not
+      # show it; empty scopes: openid profile email. An http issuer works only
+      # with HERMES_DASHBOARD_OIDC_ALLOW_HTTP_ISSUER=true; empty: https only
+      HERMES_DASHBOARD_OIDC_ISSUER:
+      HERMES_DASHBOARD_OIDC_CLIENT_ID:
+      HERMES_DASHBOARD_OIDC_SCOPES:
+      HERMES_DASHBOARD_OIDC_ALLOW_HTTP_ISSUER:
       # path below which the dashboard serves, e.g. /hermes behind a proxy that
       # forwards the path unchanged; empty: at the root
       HERMES_BASE_PATH:
