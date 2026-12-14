@@ -6,6 +6,7 @@ attempts), and the tests open their pages in the signed-in browser context.
 """
 import os
 import time
+from collections import namedtuple
 from urllib.parse import urlparse
 
 import pytest
@@ -19,6 +20,10 @@ LOGIN_URL = os.environ["LOGIN_URL"]
 USERNAME = os.environ["DASHBOARD_USERNAME"]
 PASSWORD = os.environ["DASHBOARD_PASSWORD"]
 APP = PROXY_URL + PREFIX + "/"
+# the plugin subscriptions asks this API for its login link and shows its
+# banner with the link BANNER_LINK
+LOGIN_URL_API = "/api/plugins/subscriptions/login-url"
+BANNER_LINK = "Sign in"
 
 # every root-absolute URL the rendered document names, in any element
 ROOT_ABSOLUTE_URLS = """() => [...document.querySelectorAll('[src],[href],[action]')]
@@ -66,6 +71,43 @@ def record(page):
 
 def mounted(page):
     page.wait_for_function("document.getElementById('root') && document.getElementById('root').children.length > 0", timeout=60000)
+
+
+# tabs: the paths of the tabs the plugin list names; banner: the answer of
+# the banner's API
+Opened = namedtuple("Opened", "tabs banner")
+
+
+def plugin_tabs(answer):
+    """The paths of the tabs that the answer of /api/dashboard/plugins names:
+    every plugin with a tab that is not hidden."""
+    listed = answer.json()
+    plugins = listed if isinstance(listed, list) else listed.get("plugins", [])
+    return [plugin["tab"]["path"] for plugin in plugins if plugin.get("tab") and not plugin["tab"].get("hidden")]
+
+
+def open_tabs(page, address, prefix):
+    """Opens the address once both answers have arrived. The dashboard draws
+    its tabs at the mount and inserts the tabs of its plugins after it has
+    processed the plugin list; the banner of the plugin subscriptions moves
+    all tabs down once it has its login link. click_tab() waits for both."""
+    with page.expect_response(lambda response: urlparse(response.url).path == prefix + "/api/dashboard/plugins") as plugins, \
+            page.expect_response(lambda response: urlparse(response.url).path == prefix + LOGIN_URL_API) as banner:
+        page.goto(address)
+    mounted(page)
+    return Opened(plugin_tabs(plugins.value), banner.value)
+
+
+def click_tab(page, tabs, name):
+    """Clicks a tab after the tab bar holds a link to every tab of the plugin
+    list and the banner is visible. Each of them shifts the tabs, and a click
+    on a moving tab can land on another tab or on the page."""
+    assert tabs, "the plugin list names no tab"
+    for path in tabs:
+        page.locator(f'a[href$="{path}"]').first.wait_for(state="visible", timeout=30000)
+    page.get_by_role("link", name=BANNER_LINK, exact=True).wait_for(state="visible", timeout=30000)
+    # the click itself waits until the tab is visible and keeps its place
+    page.get_by_role("link", name=name, exact=True).first.click()
 
 
 def sign_in(page, origin, prefix):

@@ -5,20 +5,15 @@ from urllib.parse import urlparse
 
 import requests
 
-from conftest import APP, LOGIN_URL, PREFIX, ROOT_URL, WITHOUT_LOGIN_URL, mounted
-
-LINK = "Sign in"
-API = "/api/plugins/subscriptions/login-url"
+from conftest import APP, BANNER_LINK as LINK, LOGIN_URL, LOGIN_URL_API as API, PREFIX, ROOT_URL, WITHOUT_LOGIN_URL, click_tab, open_tabs
 
 
-def banner_on(context, address, api_path):
-    """Opens the address in the signed-in context and returns the page and the
-    answer of the plugin API the banner asked."""
+def banner_on(context, address, prefix):
+    """Opens the address in the signed-in context and returns the page and
+    what open_tabs() found: the tabs of the plugin list and the answer of the
+    plugin API the banner asked."""
     page = context.new_page()
-    with page.expect_response(lambda response: urlparse(response.url).path == api_path) as answer:
-        page.goto(address)
-    mounted(page)
-    return page, answer.value
+    return page, open_tabs(page, address, prefix)
 
 
 def check_link(context, page):
@@ -41,7 +36,8 @@ def check_link(context, page):
 
 def test_banner_links_to_the_login_below_the_base_path(signed_in_below_base_path):
     context, _ = signed_in_below_base_path
-    page, answer = banner_on(context, APP, PREFIX + API)
+    page, opened = banner_on(context, APP, PREFIX)
+    answer = opened.banner
     assert answer.status == 200 and answer.json() == {"url": LOGIN_URL}, answer.status
     check_link(context, page)
     page.close()
@@ -49,9 +45,8 @@ def test_banner_links_to_the_login_below_the_base_path(signed_in_below_base_path
 
 def test_banner_stands_on_every_page_below_the_base_path(signed_in_below_base_path):
     context, _ = signed_in_below_base_path
-    page, _ = banner_on(context, APP + "todo", PREFIX + API)
-    page.get_by_role("link", name=LINK, exact=True).wait_for(state="visible", timeout=30000)
-    page.get_by_role("link", name="Pairing").first.click()
+    page, opened = banner_on(context, APP + "todo", PREFIX)
+    click_tab(page, opened.tabs, "Pairing")
     page.wait_for_url(lambda url: urlparse(url).path != PREFIX + "/todo", timeout=30000)
     page.get_by_role("link", name=LINK, exact=True).wait_for(state="visible", timeout=30000)
     page.close()
@@ -59,7 +54,8 @@ def test_banner_stands_on_every_page_below_the_base_path(signed_in_below_base_pa
 
 def test_banner_links_to_the_login_at_the_root(signed_in_at_root):
     context, _ = signed_in_at_root
-    page, answer = banner_on(context, ROOT_URL + "/", API)
+    page, opened = banner_on(context, ROOT_URL + "/", "")
+    answer = opened.banner
     assert answer.status == 200 and answer.json() == {"url": LOGIN_URL}, answer.status
     check_link(context, page)
     page.close()
@@ -67,7 +63,8 @@ def test_banner_links_to_the_login_at_the_root(signed_in_at_root):
 
 def test_no_banner_without_the_variable(signed_in_without_login_url):
     context, _ = signed_in_without_login_url
-    page, answer = banner_on(context, WITHOUT_LOGIN_URL + "/", API)
+    page, opened = banner_on(context, WITHOUT_LOGIN_URL + "/", "")
+    answer = opened.banner
     assert answer.status == 200 and answer.json() == {"url": ""}, answer.status
     page.wait_for_load_state("networkidle")
     assert page.get_by_role("link", name=LINK).count() == 0

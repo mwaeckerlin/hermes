@@ -1,3 +1,6 @@
+- 2026-12-14 **1.0.17**
+    - 1.0.17 publishes the content of 1.0.16, whose image was not published because one of its automatic tests failed in Firefox on arm64. The test clicked a tab of the dashboard while the dashboard still moved its tabs; it now waits until the tabs stand still.
+
 - 2026-12-14 **1.0.16**
     - The dashboard signs its users in at an OpenID Connect identity provider such as Authentik: opening the dashboard leads straight to the identity provider and back into the dashboard signed in as that user, with no second form. Every user the identity provider admits acts as the one owner of Hermes. `HERMES_DASHBOARD_OIDC_ISSUER` and `HERMES_DASHBOARD_OIDC_CLIENT_ID` switch it on; client id and client secret can come as the Docker secrets `hermes_dashboard_oidc_client_id` and `hermes_dashboard_oidc_client_secret`, and the shipped `docker-compose.yml` passes no client secret variable, so the client secret comes as the Docker secret.
     - While the sign-in at the identity provider is configured, the password login is off, also when its user name and password stay set.
