@@ -1,3 +1,9 @@
+- 2026-12-14 **1.0.18**
+    - `opencode-delegate` takes the old API of OpenCode 1 only where the server answers its version question with 404, or with 200 and no version, as OpenCode 1 answers with its web page. Any other answer, such as a 502 of a proxy whose OpenCode server is away, ends the command with exit code 5 and a message that names the status; before, the task went to the routes of OpenCode 1.
+    - The tests of `opencode-delegate` run against the real OpenCode server with a real model, `qwen3:0.6b` in Ollama with a fixed seed, in place of simulated servers. A proxy before the model delays, holds or fails a request only where a test asks for it. The front before the OpenCode server adds its password and answers a few requests itself where a test stages a proxy or an older server: the version question with 404, 502 or an HTML page, the wait route with 404, and a wait with 204 while the session is idle. These tests run in the pipeline and not on a workstation, because the model server takes about 4GB of memory.
+    - A test job of the pipeline runs its tests again when the pulled images changed, also on unchanged files. The test of the dashboard's WebSocket below the base path waits for the socket instead of reading it at a fixed moment, which failed in Firefox.
+    - The browser and audit images of the tests set `PIP_ROOT_USER_ACTION=ignore`, so their build prints no warning about pip running as root.
+
 - 2026-12-14 **1.0.17**
     - 1.0.17 publishes the content of 1.0.16, whose image was not published because one of its automatic tests failed in Firefox on arm64. The test clicked a tab of the dashboard while the dashboard still moved its tabs; it now waits until the tabs stand still.
 

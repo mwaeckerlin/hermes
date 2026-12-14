@@ -44,7 +44,11 @@ if (control.timeline) {
 }
 `);
 chmodSync(join(BIN, "npm"), 0o755);
-const env = { ...process.env, PATH: `${BIN}:${process.env.PATH}`, REGRESSION_JOURNAL: JOURNAL, REGRESSION_WORKERS: "1", REGRESSION_MEMORY_RESERVE_GB: "0" };
+// without the HERMES_PRODUCT_IMAGES of a range script, so no stand-in run asks
+// the docker of the machine for its images; the check of the pulled images
+// below sets it with a stand-in docker
+const { HERMES_PRODUCT_IMAGES: rangeImages, ...callerEnv } = process.env;
+const env = { ...callerEnv, PATH: `${BIN}:${process.env.PATH}`, REGRESSION_JOURNAL: JOURNAL, REGRESSION_WORKERS: "1", REGRESSION_MEMORY_RESERVE_GB: "0" };
 const groups = spawnSync("node", [REGRESSION, "--list"], { encoding: "utf8" }).stdout
   .split("\n").filter(Boolean).map((line) => line.match(/^\d+ (\S+) \(npm run (\S+);/)).map((m) => ({ id: m[1], script: m[2] }));
 const scriptOf = (id) => groups.find((g) => g.id === id).script;
@@ -145,6 +149,36 @@ try {
   const resumed = invoke("resume after the restore", {});
   check("resume_reruns_the_invalidated_group_first", resumed.status === 0 && approved(resumed) && resumed.ran[0] === unit && resumed.ran.includes(unit),
     `exit ${resumed.status}, ran ${resumed.ran.join(" ")}`);
+
+  // with HERMES_PRODUCT_IMAGES, as in the range scripts, the ids of the images
+  // count toward the identity: a fake docker first in PATH answers
+  // `docker image inspect` with the id in image-id.txt; on unchanged files and
+  // images nothing runs again, and a newly pulled image runs every group again
+  const DOCKER_BIN = join(ROOT, "docker-bin");
+  const IMAGE_ID = join(ROOT, "image-id.txt");
+  mkdirSync(DOCKER_BIN);
+  writeFileSync(join(DOCKER_BIN, "docker"), `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] !== "image" || args[1] !== "inspect") process.exit(1);
+console.log(require("node:fs").readFileSync(${JSON.stringify(IMAGE_ID)}, "utf8").trim() + " " + args.at(-1));
+`);
+  chmodSync(join(DOCKER_BIN, "docker"), 0o755);
+  const imagesEnv = { ...env, PATH: `${DOCKER_BIN}:${env.PATH}`, HERMES_PRODUCT_IMAGES: "registry.invalid/hermes", REGRESSION_JOURNAL: join(ROOT, "images-journal", "regression.json") };
+  const imagesRun = () => {
+    writeFileSync(CONTROL, JSON.stringify({}));
+    writeFileSync(RECORD, "");
+    const result = spawnSync("node", [REGRESSION], { cwd: WORK, env: imagesEnv, encoding: "utf8" });
+    return { status: result.status, ran: readFileSync(RECORD, "utf8").split("\n").filter(Boolean), output: `${result.stdout}${result.stderr}` };
+  };
+  writeFileSync(IMAGE_ID, "sha256:aaaa");
+  const pulled = imagesRun();
+  const unchangedImages = imagesRun();
+  writeFileSync(IMAGE_ID, "sha256:bbbb");
+  const newImages = imagesRun();
+  evidence.push(`--- pulled images: first run ${pulled.ran.length} groups, same images ${unchangedImages.ran.length}, new images ${newImages.ran.length}`);
+  check("pulled_images_count_toward_the_identity", pulled.status === 0 && same([...pulled.ran].sort(), [...all].sort())
+    && unchangedImages.status === 0 && same(unchangedImages.ran, []) && newImages.status === 0 && same([...newImages.ran].sort(), [...all].sort()),
+    `first exit ${pulled.status}, ran ${pulled.ran.length}; same images exit ${unchangedImages.status}, ran ${unchangedImages.ran.join(" ")}; new images exit ${newImages.status}, ran ${newImages.ran.length}: ${newImages.output.slice(-300)}`);
 
   // a change after build passed and before build-test is admitted: a fake git
   // first in PATH changes source.txt on the first listing of the files after

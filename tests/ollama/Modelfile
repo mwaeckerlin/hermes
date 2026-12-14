@@ -1,0 +1,3 @@
+FROM qwen3:0.6b
+PARAMETER seed 7
+PARAMETER temperature 0

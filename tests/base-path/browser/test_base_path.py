@@ -165,21 +165,39 @@ def test_tab_click_waits_until_the_tabs_stand(signed_in_below_base_path, late):
     assert not missing, f"the click came before the tabs {missing}: {seen}"
 
 
-def test_websocket_opens_below_the_base_path(signed_in_below_base_path):
+# the page opens a websocket through the plugin SDK after the delay in ms and
+# answers its state and address; with a delay, the call returns at once and
+# the state lands in window.__socket once the socket opened or failed
+OPEN_SOCKET = """async delay => {
+    const url = await window.__HERMES_PLUGIN_SDK__.buildWsUrl('/api/events', { channel: 'base-path-e2e' })
+    const opened = new Promise(resolve => setTimeout(() => {
+        const socket = new WebSocket(url)
+        socket.onopen = () => { resolve(['open', socket.url]); socket.close() }
+        socket.onerror = () => resolve(['error', socket.url])
+    }, delay))
+    if (!delay) return await opened
+    opened.then(state => { window.__socket = state })
+    return null
+}"""
+
+
+# The browser reports the websocket to the test on its own channel, which in
+# Firefox can arrive after the answer of the call that opened it; the test
+# waits for that report. "late" opens the socket 1.5s after the call returned.
+@pytest.mark.parametrize("delay", [0, 1500], ids=["at-once", "late"])
+def test_websocket_opens_below_the_base_path(signed_in_below_base_path, delay):
     context, _ = signed_in_below_base_path
     page = context.new_page()
     requested, _ = record(page)
     page.goto(APP)
     mounted(page)
-    state = page.evaluate("""async () => {
-        const url = await window.__HERMES_PLUGIN_SDK__.buildWsUrl('/api/events', { channel: 'base-path-e2e' })
-        return await new Promise(resolve => {
-            const socket = new WebSocket(url)
-            socket.onopen = () => { resolve(['open', socket.url]); socket.close() }
-            socket.onerror = () => resolve(['error', socket.url])
-        })
-    }""")
+    with page.expect_websocket(lambda websocket: "base-path-e2e" in websocket.url, timeout=30000) as reported:
+        state = page.evaluate(OPEN_SOCKET, delay)
+    socket = reported.value.url
+    if state is None:
+        state = page.wait_for_function("window.__socket", timeout=30000).json_value()
     page.close()
+    assert below(socket), socket
     assert state[0] == "open", state
     assert below(state[1]), state
     sockets = [url for url in requested if urlparse(url).scheme in ("ws", "wss")]

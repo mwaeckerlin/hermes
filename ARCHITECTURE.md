@@ -228,7 +228,7 @@ When a request of the agent to a model whose name starts with `HERMES_SUBSCRIPTI
 
 ### 6.4 Development Task
 
-The skill `opencode-delegation` selects the [development agent](#development-agent) in the sandbox by default. It reaches the [model proxy](#model-proxy) and [memory service](#memory-service) through `hermes-opencode-gateway`. For work followed in a browser, or when no sandbox gateway is configured, `opencode-delegate` submits the task to `HERMES_OPENCODE_URL`. It asks `GET /api/info` first: a server of OpenCode 2 gets its API below `/api`, any other server the API of OpenCode 1. The helper waits for the answer, with a default timeout of 7200s for the whole command.
+The skill `opencode-delegation` selects the [development agent](#development-agent) in the sandbox by default. It reaches the [model proxy](#model-proxy) and [memory service](#memory-service) through `hermes-opencode-gateway`. For work followed in a browser, or when no sandbox gateway is configured, `opencode-delegate` submits the task to `HERMES_OPENCODE_URL`. It asks `GET /api/info` first: a server of OpenCode 2 gets its API below `/api`, a server that answers 404, or 200 without a version, gets the API of OpenCode 1, and any other status ends the command with exit code 5. The helper waits for the answer, with a default timeout of 7200s for the whole command.
 
 ## 7. Deployment View
 

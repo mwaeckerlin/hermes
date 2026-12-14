@@ -9,7 +9,8 @@
 # HERMES_OPENCODE_TIMEOUT seconds for the whole command, default 7200), and
 # prints the text of its answer, followed by the session id for a follow-up.
 # OpenCode 2 serves its API below /api and answers GET /api/info with its
-# version; an older server, which has no such route, gets the API of OpenCode 1.
+# version; an older server, which has no such route and answers with its web
+# page or 404, gets the API of OpenCode 1, and any other answer ends the command.
 # With OpenCode 2, --dir sets the directory of a new session only; the task
 # goes with an id of its own, and the answer is what the session stores after
 # that message, also when another client prompts the same session.
@@ -108,21 +109,27 @@ field() {
       console.log(value)' "$2" "$3"
 }
 
-# the API generation of the server: OpenCode 2 names its version on GET /api/info,
-# OpenCode 1 has no such route. A server that does not answer ends the command
-# with the message of the timeout, since its API generation stays unknown
+# OpenCode 2 names its version on GET /api/info; OpenCode 1 has no such route
+# and answers with its web page (200, HTML, measured on 1.19.6) or with 404.
+# A server that does not answer ends the command with the message of the
+# timeout, since its API generation stays unknown
 info=$(request GET /api/info) || exit $?
 info_status="${info##*$'\n'}"
 case "${info_status}" in
+  200)
+    if field "${info%$'\n'*}" version "GET /api/info" >/dev/null 2>&1; then
+      generation=2
+    else
+      generation=1
+    fi ;;
+  404) generation=1 ;;
   401|403)
     echo "opencode-delegate: OpenCode answered HTTP ${info_status} on GET /api/info: ${info%$'\n'*}$(password_hint "${info_status}")" >&2
     exit 5 ;;
+  *)
+    echo "opencode-delegate: OpenCode answered HTTP ${info_status} on GET /api/info, so the generation of its API is unknown: ${info%$'\n'*}" >&2
+    exit 5 ;;
 esac
-if [ "${info_status}" = "200" ] && field "${info%$'\n'*}" version "GET /api/info" >/dev/null 2>&1; then
-  generation=2
-else
-  generation=1
-fi
 title="${task:0:60}"
 
 if [ "${generation}" = 1 ]; then

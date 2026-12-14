@@ -10,7 +10,8 @@
 //
 // The journal (REGRESSION_JOURNAL, default build/regression.json) records every
 // running group before it starts and its result, with the identity of the
-// files it ran on, as soon as it ends, so an interrupted run resumes with the
+// files it ran on and, with HERMES_PRODUCT_IMAGES as in the range scripts, of
+// the images it tested, as soon as it ends, so an interrupted run resumes with the
 // groups that were cut off and keeps every group that passed. A run first takes
 // the groups that never passed or failed last, then the catch-up: the groups
 // that passed on other files than the current ones. A group that passed on the
@@ -39,7 +40,7 @@ const CASES = [
   { id: "base-path", script: "test:base-path", requires: ["build"], stack: "hermes-base-path", memoryGB: 3 },
   { id: "oidc", script: "test:oidc", requires: ["build"], stack: "hermes-oidc", memoryGB: 4 },
   { id: "isolation", script: "test:isolation", requires: ["build-test"], stack: "hermes-test", memoryGB: 3 },
-  { id: "opencode", script: "test:opencode", requires: ["build"], stack: "hermes-opencode", memoryGB: 2 },
+  { id: "opencode", script: "test:opencode", requires: ["build"], stack: "hermes-opencode", memoryGB: 6 },
   { id: "mcp", script: "test:mcp", requires: ["build"], stack: "hermes-mcp-servers", memoryGB: 2 },
   { id: "alert", script: "test:alert", requires: ["build-test"], stack: "hermes-test", memoryGB: 4 },
 ];
@@ -86,7 +87,8 @@ function position(value, fallback) {
 /**
  * The identity of the files a test reads: every tracked and every new, not
  * ignored file, with its content and its modification time, so a file that was
- * changed and written back byte for byte counts as changed too. null when git
+ * changed and written back byte for byte counts as changed too, and with
+ * HERMES_PRODUCT_IMAGES the ids of the images the groups test. null when git
  * cannot list the files: an identity nobody observed proves nothing, so no group
  * starts and no result is approved on it.
  */
@@ -107,6 +109,17 @@ function sourceIdentity() {
       hash.update("deleted");
     }
     hash.update("\0");
+  }
+  // with HERMES_PRODUCT_IMAGES the groups test those images as they are, so
+  // their ids count as well: a newly pulled image runs the groups again on
+  // unchanged files. An image that is not there counts as absent, and the
+  // group build names it
+  const images = process.env.HERMES_PRODUCT_IMAGES?.trim();
+  if (images) {
+    for (const kind of ["gateway", "dashboard", "sandbox"]) {
+      const inspected = spawnSync("docker", ["image", "inspect", "--format", "{{.Id}}", `${images}:${kind}`], { encoding: "utf8", timeout: 120_000 });
+      hash.update(`image ${kind}\0${inspected.status === 0 ? inspected.stdout.trim() : "absent"}\0`);
+    }
   }
   return hash.digest("hex");
 }
