@@ -40,7 +40,7 @@ const CASES = [
   { id: "base-path", script: "test:base-path", requires: ["build"], stack: "hermes-base-path", memoryGB: 3 },
   { id: "oidc", script: "test:oidc", requires: ["build"], stack: "hermes-oidc", memoryGB: 4 },
   { id: "isolation", script: "test:isolation", requires: ["build-test"], stack: "hermes-test", memoryGB: 3 },
-  { id: "opencode", script: "test:opencode", requires: ["build"], stack: "hermes-opencode", memoryGB: 6 },
+  { id: "opencode", script: "test:opencode", requires: ["build"], stack: "hermes-opencode", memoryGB: 2 },
   { id: "mcp", script: "test:mcp", requires: ["build"], stack: "hermes-mcp-servers", memoryGB: 2 },
   { id: "alert", script: "test:alert", requires: ["build-test"], stack: "hermes-test", memoryGB: 4 },
 ];

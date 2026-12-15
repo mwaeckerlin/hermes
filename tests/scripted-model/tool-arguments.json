@@ -1,0 +1,4 @@
+{
+  "glob": { "pattern": "*" },
+  "subagent": { "agent": "general", "description": "child", "prompt": "Reply with exactly: child answer" }
+}

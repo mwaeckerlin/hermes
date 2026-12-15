@@ -1,8 +1,8 @@
 // A proxy between the OpenCode server of tests/opencode-delegation.sh and its
-// real model, Ollama at MODEL_PROXY_UPSTREAM (tests/ollama). It forwards every
-// request without the marks below, so the model sees the same prompt with or
-// without a mark, and every answer as it is, so each answer comes from the
-// model. A mark in the prompt changes only when and
+// model, the scripted model of tests/scripted-model at MODEL_PROXY_UPSTREAM.
+// It forwards every request without the marks below, so the model sees the
+// same prompt with or without a mark, and every answer as it is, so each answer
+// comes from the model. A mark in the prompt changes only when and
 // whether the first request of the prompt, whose last message is the prompt,
 // reaches the model:
 //   [slow <s>]   the request is forwarded after <s> seconds
@@ -16,8 +16,7 @@
 // Requests without tools, such as the title of a session, and later steps of a
 // run are forwarded at once. Logs each request to the model as
 // REQUEST <method> <path> temperature=<t> seed=<s> <marks>, with the
-// temperature and the seed the request carries over those of the Modelfile,
-// and each answer as
+// temperature and the seed the request carries, and each answer as
 // ANSWER <status> <path>. Listens on port 4000. Started with
 // `node -e "$(cat …)"`.
 const http = require("http")

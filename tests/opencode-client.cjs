@@ -67,7 +67,6 @@ const ours = (id) => until(`prompt of opencode-delegate running in ${id}`, async
       await ours(session)
       const child = (await call("POST", "/api/session", { title: "child of the delegation test", parentID: session })).data.id
       await prompt(child, text)
-      // the model on the CPU of a loaded machine takes minutes for a run
       await until(`end of the run of the child ${child}`, async () =>
         !await running(child) && (await messages(child)).some((message) => message.type === "idle"), 600)
       return console.log(child)

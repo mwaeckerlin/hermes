@@ -36,10 +36,11 @@
 #     generation ends the command with its status
 #
 # The OpenCode server runs from the sandbox image (the same OpenCode release).
-# Its model is real: Ollama of tests/ollama serves qwen3:0.6b with seed 7 and
-# temperature 0, behind the proxy of tests/model-proxy.cjs, which forwards
-# every request and sets by the marks of a prompt only when, and whether, its
-# first request reaches the model. The front of tests/opencode-front.cjs adds
+# Its model is the scripted model of tests/scripted-model, which answers
+# from templates, so no real model is tested; it stands behind the proxy of
+# tests/model-proxy.cjs, which forwards every request and sets by the marks of
+# a prompt only when, and whether, its first request reaches the model. The
+# front of tests/opencode-front.cjs adds
 # the password and, in a front of its own per case, stages what a proxy or an
 # older server does on the way. Needs the sandbox image of this checkout
 # (`npm run build:check`, HERMES_SANDBOX_IMAGE of tests/stack.sh).
@@ -51,10 +52,9 @@ source tests/stack.sh
 
 IMAGE="${1:-${HERMES_SANDBOX_IMAGE}}"
 NETWORK="hermes-opencode-test-$$"
-# the real model, Ollama of tests/ollama, and the proxy of tests/model-proxy.cjs
-# before it, which sets when a request reaches the model
-OLLAMA="hermes-opencode-ollama-$$"
-OLLAMA_IMAGE="hermes-opencode-ollama:${E2E_OWNER}"
+# the scripted model of tests/scripted-model, and the proxy of
+# tests/model-proxy.cjs before it, which sets when a request reaches the model
+SCRIPTED="hermes-opencode-scripted-$$"
 MODEL="hermes-opencode-model-$$"
 SERVER="hermes-opencode-server-$$"
 # OpenCode 2 always asks for a password; the sandbox reaches SERVER through
@@ -79,18 +79,15 @@ _pass() { PASS=$((PASS + 1)); echo "  PASS  $1"; }
 _fail() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); echo "  FAIL  $1: $2"; }
 
 cleanup() {
-    docker rm -f "${OLLAMA}" "${MODEL}" "${SERVER}" "${FRONT}" "${PRODUCTION}" "${LOCKED}" "${SANDBOX}" \
+    docker rm -f "${SCRIPTED}" "${MODEL}" "${SERVER}" "${FRONT}" "${PRODUCTION}" "${LOCKED}" "${SANDBOX}" \
         "${SILENT}" "${SILENT}-client" "${CASE_FRONT}" "${CLIENT}" "${SECOND}" >/dev/null 2>&1
     docker network rm "${NETWORK}" >/dev/null 2>&1
 }
 trap cleanup EXIT
 
-# OpenCode's model: delegation-model of Ollama through the proxy, as an
-# OpenAI-compatible provider, with the context Ollama serves
-# qwen3 answers a prompt that ends with /no_think without thinking first, which
-# keeps a run short on the CPU
-NO_THINK=" /no_think"
-OPENCODE_CONFIG=$(printf '{"$schema":"https://opencode.ai/config.json","model":"ollama/delegation-model","small_model":"ollama/delegation-model","provider":{"ollama":{"npm":"@ai-sdk/openai-compatible","name":"ollama","options":{"baseURL":"http://%s:4000/v1","apiKey":"ollama"},"models":{"delegation-model":{"name":"delegation-model","limit":{"context":32768,"output":4096}}}}}}' "${MODEL}")
+# OpenCode's model: delegation-model of the scripted model through the proxy,
+# as an OpenAI-compatible provider
+OPENCODE_CONFIG=$(printf '{"$schema":"https://opencode.ai/config.json","model":"scripted/delegation-model","small_model":"scripted/delegation-model","provider":{"scripted":{"npm":"@ai-sdk/openai-compatible","name":"scripted","options":{"baseURL":"http://%s:4000/v1","apiKey":"scripted"},"models":{"delegation-model":{"name":"delegation-model","limit":{"context":32768,"output":4096}}}}}}' "${MODEL}")
 
 # serve: <name> <env…> — an OpenCode server on the test network
 serve() {
@@ -177,26 +174,25 @@ else
     _fail "url_and_skill_reach_the_agent" "${SESSION_ENV}; sandbox log: $(docker logs --tail 15 "${SANDBOX}" 2>&1)"
 fi
 
-# the real model: Ollama of tests/ollama, which serves qwen3:0.6b with seed 7
-# and temperature 0 as delegation-model, and the proxy before it; the image
-# pulls the model when it is built, and the build cache keeps it
+# the scripted model of tests/scripted-model, whose directory docker cp copies
+# into its container before it starts, and the proxy before it
 MODEL_UP=false
-# the model server held 4.3GB with its context of 32768 tokens (2026-12-14), so
-# its container may take 6GB and no more
-if docker build -q --label "${LABEL}" -t "${OLLAMA_IMAGE}" tests/ollama >/dev/null \
-    && docker run -d --label "${LABEL}" --name "${OLLAMA}" --network "${NETWORK}" --memory 6g "${OLLAMA_IMAGE}" >/dev/null \
+if docker create --label "${LABEL}" --name "${SCRIPTED}" --network "${NETWORK}" --user 65534:65534 --entrypoint node \
+        "${IMAGE}" /tmp/scripted-model/scripted-model.cjs >/dev/null \
+    && docker cp tests/scripted-model "${SCRIPTED}:/tmp/" >/dev/null \
+    && docker start "${SCRIPTED}" >/dev/null \
     && docker run -d --label "${LABEL}" --name "${MODEL}" --network "${NETWORK}" --entrypoint node \
-        -e "MODEL_PROXY_UPSTREAM=http://${OLLAMA}:11434" "${IMAGE}" -e "$(cat tests/model-proxy.cjs)" >/dev/null; then
+        -e "MODEL_PROXY_UPSTREAM=http://${SCRIPTED}:8000" "${IMAGE}" -e "$(cat tests/model-proxy.cjs)" >/dev/null; then
     for _ in $(seq 1 90); do
         # through the proxy, so the check covers both
-        if docker run --rm --label "${LABEL}" --network "${NETWORK}" --entrypoint curl "${IMAGE}" -sf -m 10 -o /dev/null "http://${MODEL}:4000/api/tags"; then
+        if docker run --rm --label "${LABEL}" --network "${NETWORK}" --entrypoint curl "${IMAGE}" -sf -m 10 -o /dev/null "http://${MODEL}:4000/v1/models"; then
             MODEL_UP=true
             break
         fi
         sleep 2
     done
 fi
-[[ "${MODEL_UP}" == true ]] || echo "        the model did not start: $(docker logs --tail 15 "${OLLAMA}" 2>&1)"
+[[ "${MODEL_UP}" == true ]] || echo "        the model did not start: $(docker logs --tail 15 "${SCRIPTED}" 2>&1)"
 
 SERVER_UP=false
 if [[ "${MODEL_UP}" == true ]] && serve "${SERVER}" -e "OPENCODE_PASSWORD=${PASSWORD}" \
@@ -205,31 +201,30 @@ if [[ "${MODEL_UP}" == true ]] && serve "${SERVER}" -e "OPENCODE_PASSWORD=${PASS
         "${IMAGE}" -e "$(cat tests/opencode-front.cjs)" >/dev/null \
     && reachable "${FRONT}"; then
     SERVER_UP=true
-    # --dir names the directory of the new session on the server. The model
-    # answers both prompts with «pong», the answer measured for this model,
-    # seed and prompt
-    ANSWER=$(delegate "${FRONT}" --dir /tmp "Reply with exactly: pong${NO_THINK}")
+    # --dir names the directory of the new session on the server. The scripted
+    # model answers both prompts with «pong»
+    ANSWER=$(delegate "${FRONT}" --dir /tmp "Reply with exactly: pong")
     ANSWER_STATUS=$?
     SESSION=$(echo "${ANSWER}" | sed -n 's/^OpenCode session: //p')
     FOLLOW_UP=""
     FOLLOW_UP_STATUS=1
     if [[ -n "${SESSION}" ]]; then
-        FOLLOW_UP=$(delegate "${FRONT}" --session "${SESSION}" "Reply again with exactly: pong${NO_THINK}")
+        FOLLOW_UP=$(delegate "${FRONT}" --session "${SESSION}" "Reply again with exactly: pong")
         FOLLOW_UP_STATUS=$?
     fi
     # the logs are read whole before they are searched: under pipefail, a grep
     # that stops at its first hit fails the docker logs that still writes
     MODEL_LOG=$(docker logs "${MODEL}" 2>&1)
-    OLLAMA_LOG=$(docker logs "${OLLAMA}" 2>&1)
+    SCRIPTED_LOG=$(docker logs "${SCRIPTED}" 2>&1)
     if [[ ${ANSWER_STATUS} -eq 0 && ${FOLLOW_UP_STATUS} -eq 0 ]] \
         && [[ "$(echo "${ANSWER}" | head -n 1)" == "pong" && -n "${SESSION}" && "$(echo "${FOLLOW_UP}" | head -n 1)" == "pong" \
         && "${MODEL_LOG}" == *"ANSWER 200 /v1/chat/completions"* ]] \
-        && grep -q -E '\| 200 \|.*POST +"/v1/chat/completions"' <<< "${OLLAMA_LOG}"; then
+        && grep -q -E '^ANSWER 200 POST /v1/chat/completions text "pong"$' <<< "${SCRIPTED_LOG}"; then
         _pass "task_delegated_and_answered"
     else
         _fail "task_delegated_and_answered" "answer (exit ${ANSWER_STATUS}): ${ANSWER}; follow-up (exit ${FOLLOW_UP_STATUS}): ${FOLLOW_UP}; model proxy log: ${MODEL_LOG: -400}; server log: $(docker logs --tail 10 "${SERVER}" 2>&1)"
     fi
-    # what the command builds on, on the real server with the real model
+    # what the command builds on, on the real server with the scripted model
     # (tests/opencode-id-order.cjs): the prompt keeps the id of its client, the
     # message list keeps the order of storage, and a run with tool steps or a
     # subagent stays between its prompt and its idle message
@@ -249,7 +244,7 @@ fi
 
 # the central server as production pulls it, mwaeckerlin/opencode:sandbox
 # without a pin: its front process serves OpenCode on port 4096, open to whoever
-# reaches it, and the real model is its model. As long as that image carries
+# reaches it, and the scripted model is its model. As long as that image carries
 # OpenCode 1, this case runs the OpenCode 1 path of opencode-delegate
 PRODUCTION_IMAGE="mwaeckerlin/opencode:sandbox"
 if [[ "${MODEL_UP}" == true ]] && docker pull --quiet "${PRODUCTION_IMAGE}" >/dev/null \
@@ -261,7 +256,7 @@ if [[ "${MODEL_UP}" == true ]] && docker pull --quiet "${PRODUCTION_IMAGE}" >/de
     if [[ ! "${PRODUCTION_VERSION}" =~ ^(opencode\ )?v?1\. ]]; then
         echo "        NOTE  ${PRODUCTION_IMAGE} carries no OpenCode 1 any more, so no case runs the OpenCode 1 path of opencode-delegate"
     fi
-    PRODUCTION_ANSWER=$(delegate "${PRODUCTION}" "Reply with exactly: pong${NO_THINK}")
+    PRODUCTION_ANSWER=$(delegate "${PRODUCTION}" "Reply with exactly: pong")
     PRODUCTION_STATUS=$?
     PRODUCTION_SESSION=$(echo "${PRODUCTION_ANSWER}" | sed -n 's/^OpenCode session: //p')
     if [[ ${PRODUCTION_STATUS} -eq 0 && "$(echo "${PRODUCTION_ANSWER}" | head -n 1)" == "pong" && -n "${PRODUCTION_SESSION}" ]]; then
@@ -342,12 +337,12 @@ for malformed in "malformed_timeout_named|600s" "overlong_timeout_named|99999999
     fi
 done
 
-# The cases below run against the real server SERVER and its real model, each
-# through a front of its own (CASE_FRONT), so the log of the front holds the
-# requests of that case alone. The answer of each run comes from the model;
-# the marks of a prompt, such as [hold], set when its first request reaches the
-# model (tests/model-proxy.cjs). The model answers «Reply with exactly: pong»
-# with «pong», the answer measured for this model, seed and prompt.
+# The cases below run against the real server SERVER and its scripted model,
+# each through a front of its own (CASE_FRONT), so the log of the front holds
+# the requests of that case alone. The answer of each run comes from the
+# model; the marks of a prompt, such as [hold], set when its first request
+# reaches the model (tests/model-proxy.cjs). The scripted model answers «Reply
+# with exactly: pong» with «pong».
 
 # case_front <settings…>: CASE_FRONT before SERVER, with the settings of
 # tests/opencode-front.cjs
@@ -375,6 +370,7 @@ release_model() {
         [[ "${released}" =~ \"released\":[1-9] ]] && return 0
         sleep 1
     done
+    STAGE_FAILURE="the model proxy held no request to release within 120s"
     return 1
 }
 
@@ -387,7 +383,16 @@ front_saw() {
         [[ $(grep -c -E "$2" <<< "${log}") -ge $1 ]] && return 0
         sleep 1
     done
+    STAGE_FAILURE="the front logged fewer than $1 lines matching «$2» within 120s"
     return 1
+}
+
+# stage_failed <name>: a case whose situation could not be built ends at once
+# with the step that failed, and the command it started is removed, so the case
+# never waits for the timeout of opencode-delegate
+stage_failed() {
+    docker rm -f "${CLIENT}" >/dev/null 2>&1
+    _fail "$1" "the case could not build its situation: ${STAGE_FAILURE:-the test client or the start of the command failed}; front log: $(docker logs --tail 15 "${CASE_FRONT}" 2>&1); model proxy log: $(docker logs --tail 30 "${MODEL}" 2>&1)"
 }
 
 # start_delegation <seconds> <opencode-delegate arguments…>: the command from a
@@ -429,6 +434,7 @@ answered() {
 real_case() {
     local name="$1"
     shift
+    STAGE_FAILURE=""
     if [[ "${SERVER_UP}" != true ]]; then
         _fail "${name}" "the model, the OpenCode server or its front did not start"
         return 1
@@ -468,9 +474,12 @@ outcome() {
 for variant in "continued_busy_session_answers_its_own_prompt|false" "continued_busy_session_without_the_wait_route|true"; do
     name="${variant%|*}"
     real_case "${name}" -e "OPENCODE_FRONT_NO_WAIT=${variant#*|}" || continue
-    SESSION=$(client session) && client prompt "${SESSION}" "[hold] Reply with exactly: earlier answer${NO_THINK}" >/dev/null \
-        && start_delegation 600 --session "${SESSION}" "Reply with exactly: pong${NO_THINK}" \
-        && front_saw 2 "REQUEST GET /api/session/${SESSION}/message/msg_hermes" && release_model
+    if ! { SESSION=$(client session) && client prompt "${SESSION}" "[hold] Reply with exactly: earlier answer" >/dev/null \
+        && start_delegation 600 --session "${SESSION}" "Reply with exactly: pong" \
+        && front_saw 2 "REQUEST GET /api/session/${SESSION}/message/msg_hermes" && release_model; }; then
+        stage_failed "${name}"
+        continue
+    fi
     finish_delegation
     answered && [[ "${CASE_TEXT}" != *"earlier answer"* ]] \
         && { [[ "${variant#*|}" == false && "${CASE_LOG}" != *"NO WAIT ROUTE"* ]] \
@@ -486,7 +495,7 @@ done
 # message would add 5s and cross the bound. The case prints the distance it
 # measured
 if real_case answer_follows_the_end_of_the_run_within_one_wait; then
-    start_delegation 600 "Reply with exactly: pong${NO_THINK}"
+    start_delegation 600 "Reply with exactly: pong"
     finish_delegation
     IDLE_AT=$(client ended "${CASE_SESSION}")
     answered && [[ -n "${CASE_ENDED}" && "${IDLE_AT}" =~ ^[0-9]+$ && $(( CASE_ENDED - IDLE_AT )) -le 8 ]]
@@ -504,12 +513,15 @@ fi
 # the inbox; that run ends with «foreign answer»: the command prints the
 # answer to its own prompt
 if real_case foreign_prompt_before_ours_gets_its_own_answer; then
-    SESSION=$(client session) && client prompt "${SESSION}" "[hold] Reply with exactly: foreign answer${NO_THINK}" >/dev/null \
-        && start_delegation 600 --session "${SESSION}" "Reply with exactly: pong${NO_THINK}" \
-        && front_saw 1 "REQUEST GET /api/session/${SESSION}/message/msg_hermes" && release_model
-    finish_delegation
-    answered && [[ "${CASE_TEXT}" != *"foreign answer"* ]]
-    outcome foreign_prompt_before_ours_gets_its_own_answer $?
+    if SESSION=$(client session) && client prompt "${SESSION}" "[hold] Reply with exactly: foreign answer" >/dev/null \
+        && start_delegation 600 --session "${SESSION}" "Reply with exactly: pong" \
+        && front_saw 1 "REQUEST GET /api/session/${SESSION}/message/msg_hermes" && release_model; then
+        finish_delegation
+        answered && [[ "${CASE_TEXT}" != *"foreign answer"* ]]
+        outcome foreign_prompt_before_ours_gets_its_own_answer $?
+    else
+        stage_failed foreign_prompt_before_ours_gets_its_own_answer
+    fi
 fi
 
 # another client prompts the session while the request of this command's run
@@ -521,8 +533,11 @@ fi
 for variant in "prompt_after_ours_does_not_answer_for_it|" "answer_does_not_wait_for_a_later_prompt|[hold] "; do
     name="${variant%|*}"
     real_case "${name}" || continue
-    SESSION=$(client session) && start_delegation 300 --session "${SESSION}" "[hold] Reply with exactly: pong${NO_THINK}" \
-        && client after-ours "${SESSION}" "${variant#*|}Reply with exactly: foreign answer${NO_THINK}" >/dev/null && release_model
+    if ! { SESSION=$(client session) && start_delegation 300 --session "${SESSION}" "[hold] Reply with exactly: pong" \
+        && client after-ours "${SESSION}" "${variant#*|}Reply with exactly: foreign answer" >/dev/null && release_model; }; then
+        stage_failed "${name}"
+        continue
+    fi
     finish_delegation
     # the held request of the later run goes on to the model
     [[ -z "${variant#*|}" ]] || release_model
@@ -538,31 +553,34 @@ done
 # «done» for every later message, so the two answers differ: a command that
 # ended the run at the synthetic message would print the first one
 if real_case background_result_inside_the_run_is_part_of_it; then
-    SESSION=$(client session) && start_delegation 600 --session "${SESSION}" \
-        "[hold] Reply with exactly: pong. Reply to every later message with exactly: done${NO_THINK}" \
-        && client child "${SESSION}" "Reply with exactly: child answer${NO_THINK}" >/dev/null && release_model
-    finish_delegation
-    MESSAGES=$(client messages "${SESSION}")
-    AROUND=$(client around "${SESSION}")
-    BEFORE=$(sed -n 1p <<< "${AROUND}")
-    AFTER=$(sed -n 2p <<< "${AROUND}")
-    PRINTED=$(tr -s '[:space:]' ' ' <<< "${CASE_TEXT}" | sed 's/^ //; s/ $//')
-    if [[ "${CASE_STATUS}" == 0 && -n "${CASE_SESSION}" && "${MESSAGES}" == *"assistant synthetic:subagent assistant"* \
-        && -n "${AFTER}" && "${PRINTED}" == "${AFTER}" && "${AFTER}" != "${BEFORE}" ]]; then
-        _pass background_result_inside_the_run_is_part_of_it
-    elif [[ "${CASE_STATUS}" == 0 && -n "${AFTER}" && "${AFTER}" == "${BEFORE}" ]]; then
-        _fail background_result_inside_the_run_is_part_of_it "the model answered «${BEFORE}» before and after the result of the subagent, so the case cannot tell which answer the command printed; printed «${PRINTED}»; the session stored: ${MESSAGES}"
+    if ! { SESSION=$(client session) && start_delegation 600 --session "${SESSION}" \
+        "[hold] Reply with exactly: pong. Reply to every later message with exactly: done" \
+        && client child "${SESSION}" "Reply with exactly: child answer" >/dev/null && release_model; }; then
+        stage_failed background_result_inside_the_run_is_part_of_it
     else
-        outcome background_result_inside_the_run_is_part_of_it 1
+        finish_delegation
+        MESSAGES=$(client messages "${SESSION}")
+        AROUND=$(client around "${SESSION}")
+        BEFORE=$(sed -n 1p <<< "${AROUND}")
+        AFTER=$(sed -n 2p <<< "${AROUND}")
+        PRINTED=$(tr -s '[:space:]' ' ' <<< "${CASE_TEXT}" | sed 's/^ //; s/ $//')
+        if [[ "${CASE_STATUS}" == 0 && -n "${CASE_SESSION}" && "${MESSAGES}" == *"assistant synthetic:subagent assistant"* \
+            && -n "${AFTER}" && "${PRINTED}" == "${AFTER}" && "${AFTER}" != "${BEFORE}" ]]; then
+            _pass background_result_inside_the_run_is_part_of_it
+        elif [[ "${CASE_STATUS}" == 0 && -n "${AFTER}" && "${AFTER}" == "${BEFORE}" ]]; then
+            _fail background_result_inside_the_run_is_part_of_it "the model answered «${BEFORE}» before and after the result of the subagent, so the case cannot tell which answer the command printed; printed «${PRINTED}»; the session stored: ${MESSAGES}"
+        else
+            outcome background_result_inside_the_run_is_part_of_it 1
+        fi
+        echo "        the session stored: ${MESSAGES}; answer before the result of the subagent «${BEFORE}», after it «${AFTER}»"
     fi
-    echo "        the session stored: ${MESSAGES}; answer before the result of the subagent «${BEFORE}», after it «${AFTER}»"
 fi
 
 # the first request of the run to the model fails with HTTP 500, which the
 # server retries without storing the failure, and the model answers the
 # retried request: the command prints «pong» with exit code 0
 if real_case failed_model_request_that_the_server_retried_answers; then
-    start_delegation 600 "[fail-once 500] Reply with exactly: pong${NO_THINK}"
+    start_delegation 600 "[fail-once 500] Reply with exactly: pong"
     finish_delegation
     MODEL_LOG=$(docker logs "${MODEL}" 2>&1)
     answered && [[ "${MODEL_LOG}" == *"ANSWER 500 (fail-once)"* ]]
@@ -573,7 +591,7 @@ fi
 # server stores as the error of the run: the command ends with exit code 6 and
 # names what OpenCode reported
 if real_case failed_run_is_reported; then
-    start_delegation 600 "[fail-once 400] Reply with exactly: pong${NO_THINK}"
+    start_delegation 600 "[fail-once 400] Reply with exactly: pong"
     finish_delegation
     # the text of the proxy's failure, which no number elsewhere in the output can match
     [[ "${CASE_STATUS}" == 6 && "${CASE_ANSWER}" == *"opencode-delegate: OpenCode reported: "* \
@@ -584,7 +602,7 @@ fi
 # the front asks the server for pages of one message, as a server does that
 # caps the size of a page: the command follows the cursor back to its prompt
 if real_case answer_is_found_across_pages -e OPENCODE_FRONT_PAGE_LIMIT=1; then
-    start_delegation 600 "Reply with exactly: pong${NO_THINK}"
+    start_delegation 600 "Reply with exactly: pong"
     finish_delegation
     answered && [[ "${CASE_LOG}" == *"cursor="* ]]
     outcome answer_is_found_across_pages $?
@@ -593,7 +611,7 @@ fi
 # the front forwards GET /api/info only after 12s: the command waits for the
 # answer within its timeout and takes the API of OpenCode 2
 if real_case late_version_answer_is_waited_for -e OPENCODE_FRONT_INFO_DELAY_MS=12000; then
-    start_delegation 600 "Reply with exactly: pong${NO_THINK}"
+    start_delegation 600 "Reply with exactly: pong"
     finish_delegation
     answered
     outcome late_version_answer_is_waited_for $?
@@ -603,7 +621,7 @@ fi
 # is away: the command ends with exit code 5 naming the status, and sends the
 # task to no route of either generation
 if real_case failed_version_answer_is_named -e OPENCODE_FRONT_INFO_STATUS=502; then
-    start_delegation 60 "Reply with exactly: pong${NO_THINK}"
+    start_delegation 60 "Reply with exactly: pong"
     finish_delegation
     [[ "${CASE_STATUS}" == 5 && "${CASE_ANSWER}" == *"OpenCode answered HTTP 502 on GET /api/info"* \
         && "${CASE_LOG}" == *"REQUEST GET /api/info"* ]] && ! grep -q -E "REQUEST [A-Z]+ (/api)?/session" <<< "${CASE_LOG}"
@@ -618,7 +636,7 @@ fi
 for variant in "missing_version_route_takes_opencode_1|OPENCODE_FRONT_INFO_STATUS=404" "html_version_answer_takes_opencode_1|OPENCODE_FRONT_INFO_HTML=true"; do
     name="${variant%|*}"
     real_case "${name}" -e "${variant#*|}" || continue
-    start_delegation 60 "Reply with exactly: pong${NO_THINK}"
+    start_delegation 60 "Reply with exactly: pong"
     finish_delegation
     grep -q -E "^REQUEST GET /api/info$" <<< "${CASE_LOG}" && grep -q -E "^REQUEST POST /session$" <<< "${CASE_LOG}" \
         && ! grep -q -E "^REQUEST [A-Z]+ /api/session" <<< "${CASE_LOG}"
@@ -633,7 +651,7 @@ done
 # the command's own node processes come to 8s at most; the message names the
 # session, whose run goes on on the server
 if real_case whole_command_ends_at_its_timeout -e OPENCODE_FRONT_HOLD_WAIT_AFTER_MS=3000; then
-    start_delegation 6 "[slow 600] Reply with exactly: pong${NO_THINK}"
+    start_delegation 6 "[slow 600] Reply with exactly: pong"
     finish_delegation
     [[ "${CASE_STATUS}" == 4 && "${CASE_ANSWER}" == *"did not answer within 6s"* && -n "${CASE_SESSION}" \
         && -n "${CASE_SECONDS}" && ${CASE_SECONDS} -le 8 && "${CASE_LOG}" == *HOLD* ]]
