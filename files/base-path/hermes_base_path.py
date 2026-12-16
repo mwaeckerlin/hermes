@@ -64,10 +64,15 @@ def _below(path, base):
     return path == base or path.startswith(base + "/")
 
 
-def prefix_location(value, base, host=""):
-    """A redirect to an address of hermes itself gets the base path in front:
-    a root-absolute path, or an absolute URL of the host the request named.
-    An address already below the base path and a foreign address stay."""
+def prefix_location(value, base, host="", path=None):
+    """A redirect to an address of hermes itself, which hermes builds from its
+    own root without the base path, gets the base path in front: a
+    root-absolute path, or the absolute URL of the request itself on the host
+    the request named, with or without a trailing slash, as Starlette builds it
+    to add or drop that slash; `path` is the path of the request below the
+    base path. Every other absolute URL stays, also one of the same host, such
+    as Authentik below /auth beside hermes below /hermes, and so does an
+    address already below the base path."""
     if not base or not value:
         return value
     if value.startswith("/"):
@@ -79,6 +84,8 @@ def prefix_location(value, base, host=""):
     if parts.scheme not in ("http", "https") or not host or parts.netloc.lower() != host.lower():
         return value
     if _below(parts.path or "/", base):
+        return value
+    if path is None or (parts.path or "/").rstrip("/") != path.rstrip("/"):
         return value
     return urlunsplit(parts._replace(path=base + (parts.path or "/")))
 
@@ -116,16 +123,16 @@ class BasePathApp:
                 scope["raw_path"] = raw_path[len(self.base):]
             scope["headers"] = headers + [(PREFIX_HEADER, self.base.encode("ascii"))]
             if scope["type"] == "http":
-                send = self._prefix_redirects(send, headers)
+                send = self._prefix_redirects(send, headers, path)
         return await self.app(scope, receive, send)
 
-    def _prefix_redirects(self, send, headers):
+    def _prefix_redirects(self, send, headers, path):
         host = next((value.decode("latin-1") for name, value in headers if name.lower() == b"host"), "")
 
         async def prefixed(message):
             if message["type"] == "http.response.start":
                 message = dict(message, headers=[
-                    (name, prefix_location(value.decode("latin-1"), self.base, host).encode("latin-1"))
+                    (name, prefix_location(value.decode("latin-1"), self.base, host, path).encode("latin-1"))
                     if name.lower() == b"location" else (name, value)
                     for name, value in message.get("headers", [])
                 ])

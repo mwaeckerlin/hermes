@@ -1,6 +1,6 @@
 {
   "name": "@mwaeckerlin/hermes",
-  "version": "1.0.19",
+  "version": "1.0.20",
   "description": "Secure sandboxed NousResearch Hermes agent with SSH-isolated Ubuntu sandbox and Docker-in-Docker support",
   "scripts": {
     "build": "docker compose build",

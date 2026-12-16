@@ -143,7 +143,7 @@ def redirect(location, path="/hermes/x"):
 @pytest.mark.parametrize("location, prefixed", [
     (b"/login?next=%2F", b"/hermes/login?next=%2F"),
     (b"/", b"/hermes/"),
-    (b"http://proxy:8080/api/x/", b"http://proxy:8080/hermes/api/x/"),
+    (b"/auth/login?provider=self-hosted", b"/hermes/auth/login?provider=self-hosted"),
 ])
 def test_redirect_of_the_dashboard_gets_the_base_path(location, prefixed):
     headers = redirect(location)
@@ -151,12 +151,50 @@ def test_redirect_of_the_dashboard_gets_the_base_path(location, prefixed):
     assert headers[b"set-cookie"] == b"a=/b"
 
 
+# Starlette adds or drops the trailing slash of the request with an absolute
+# URL of the request's host, built from the path without the base path
+@pytest.mark.parametrize("path, location, prefixed", [
+    ("/hermes/api/x", b"http://proxy:8080/api/x/", b"http://proxy:8080/hermes/api/x/"),
+    ("/hermes/api/x/", b"http://proxy:8080/api/x?a=1", b"http://proxy:8080/hermes/api/x?a=1"),
+    ("/hermes/", b"http://proxy:8080/", b"http://proxy:8080/hermes/"),
+])
+def test_slash_redirect_of_the_dashboard_gets_the_base_path(path, location, prefixed):
+    assert redirect(location, path)[b"location"] == prefixed
+
+
+# Authentik below /auth beside hermes below /hermes on one host, as production
+# runs them (regression: the sign-in went to /hermes/auth/application/o/authorize/)
 @pytest.mark.parametrize("location", [
-    b"/hermes/login", b"/hermes", b"/hermes?next=x", b"https://example.org/x", b"//cdn.example.org/x",
+    b"http://proxy:8080/auth/application/o/authorize/?client_id=hermes"
+    b"&redirect_uri=http%3A%2F%2Fproxy%3A8080%2Fhermes%2Fauth%2Fcallback",
+    b"http://PROXY:8080/auth/", b"https://proxy:8080/x", b"http://proxy:8080/",
+])
+def test_address_of_another_service_on_the_same_host_stays(location):
+    assert redirect(location, "/hermes/auth/login")[b"location"] == location
+
+
+@pytest.mark.parametrize("location", [
+    b"/hermes/login", b"/hermes", b"/hermes?next=x", b"http://proxy:8080/hermes/auth/callback",
+    b"http://proxy:8080/hermes", b"https://example.org/x", b"//cdn.example.org/x",
     b"/\\example.org", b"http://other:8080/x", b"relative/path", b"",
 ])
 def test_prefixed_foreign_and_relative_redirects_stay(location):
     assert redirect(location)[b"location"] == location
+
+
+def test_only_the_location_is_rewritten():
+    # cookie paths, a Refresh header and the links of a page reach the browser
+    # as the dashboard writes them, also where they name another service
+    headers = [(b"location", b"/login"), (b"set-cookie", b"hermes_session_at=x; Path=/hermes"),
+               (b"set-cookie", b"authentik_session=y; Path=/auth/"), (b"refresh", b"0; url=/auth/if/flow/x/"),
+               (b"content-type", b"text/html")]
+    body = b'<a href="/auth/application/o/authorize/">sign in</a><script src="/assets/a.js"></script>'
+    _, sent = serve(http("/hermes/x"), answer=[
+        {"type": "http.response.start", "status": 302, "headers": headers},
+        {"type": "http.response.body", "body": body},
+    ])
+    assert sent[0]["headers"] == [(b"location", b"/hermes/login"), *headers[1:]]
+    assert sent[1]["body"] == body
 
 
 def test_redirect_outside_the_base_path_stays():

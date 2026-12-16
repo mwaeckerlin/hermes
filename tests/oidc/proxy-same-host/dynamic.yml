@@ -1,0 +1,22 @@
+# The routes of production on one host: /auth reaches Authentik, which serves
+# below /auth, and /hermes the dashboard, each with the path unchanged, without
+# StripPrefix and without a redirect of the proxy; nothing else is routed.
+http:
+  routers:
+    hermes:
+      rule: "PathPrefix(`/hermes`)"
+      entryPoints: [web]
+      service: hermes
+    authentik:
+      rule: "PathPrefix(`/auth`)"
+      entryPoints: [web]
+      service: authentik
+  services:
+    hermes:
+      loadBalancer:
+        servers:
+          - url: "http://dashboard-same-host:9119"
+    authentik:
+      loadBalancer:
+        servers:
+          - url: "http://authentik-below-auth:9000"

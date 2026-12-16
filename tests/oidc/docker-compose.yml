@@ -21,7 +21,7 @@ x-authentik: &authentik
       AUTHENTIK_VERSION: ${AUTHENTIK_VERSION?run the stack through tests/run-oidc.sh}
   image: hermes-oidc-authentik:${E2E_OWNER:?run the stack through tests/run-oidc.sh}
   user: "1000:1000"
-  environment:
+  environment: &authentik-environment
     AUTHENTIK_SECRET_KEY: file:///run/secrets/authentik_secret_key
     AUTHENTIK_POSTGRESQL__HOST: authentik-db
     AUTHENTIK_POSTGRESQL__USER: authentik
@@ -135,6 +135,57 @@ services:
     build: ../base-path/proxy
     image: hermes-oidc-proxy:${E2E_OWNER:?run the stack through tests/run-oidc.sh}
     user: "65534:65534"
+
+  # production on one host: Authentik below /auth beside the dashboard below
+  # /hermes, behind one Traefik (test_oidc_same_host.py). A second server of the
+  # same Authentik, on its database, serves below /auth; the browser and the
+  # dashboard reach both through proxy-same-host
+  authentik-below-auth:
+    <<: *authentik
+    command: server
+    environment:
+      <<: *authentik-environment
+      AUTHENTIK_WEB__PATH: /auth/
+      AUTHENTIK_WEB__BASE_URL: http://proxy-same-host:8080/auth
+
+  dashboard-same-host:
+    labels: *labels
+    image: ${HERMES_DASHBOARD_IMAGE:?run the stack through the runners of tests/}
+    command: ["dashboard", "--host", "0.0.0.0"]
+    secrets:
+      - hermes_dashboard_oidc_client_id
+      - hermes_dashboard_oidc_client_secret
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HERMES_HOME: /opt/data
+      HERMES_BASE_PATH: /hermes
+      HERMES_DASHBOARD_OIDC_ISSUER: &issuer-same-host http://proxy-same-host:8080/auth/application/o/hermes/
+      HERMES_DASHBOARD_OIDC_ALLOW_HTTP_ISSUER: "true"
+
+  # Traefik with the routes of production: PathPrefix(`/auth`) to Authentik,
+  # PathPrefix(`/hermes`) to the dashboard, no StripPrefix
+  proxy-same-host:
+    labels: *labels
+    build:
+      context: proxy-same-host
+      additional_contexts:
+        base-path-proxy: ../base-path/proxy
+    image: hermes-oidc-proxy-same-host:${E2E_OWNER:?run the stack through tests/run-oidc.sh}
+    user: "65534:65534"
+
+  # the browser of the suite for the dashboard and Authentik on one host
+  browser-same-host:
+    labels: *labels
+    image: hermes-oidc-browser:${E2E_OWNER:?run the stack through tests/run-oidc.sh}
+    environment:
+      APP_URL: http://proxy-same-host:8080/hermes
+      AUTHENTIK_URL: http://proxy-same-host:8080/auth
+      ISSUER: *issuer-same-host
+      OIDC_USERNAME: operator
+      BASIC_USERNAME: *basic-user
+      OIDC_USER_PASSWORD:
+      OIDC_BASIC_PASSWORD:
 
   # Chromium and Firefox with the Python packages of the browser suite of tests/base-path
   browser:

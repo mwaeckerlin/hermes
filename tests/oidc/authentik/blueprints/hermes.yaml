@@ -24,6 +24,9 @@ entries:
       redirect_uris:
         - matching_mode: strict
           url: http://proxy:8080/hermes/auth/callback
+        # the dashboard on the host of Authentik below /auth (test_oidc_same_host.py)
+        - matching_mode: strict
+          url: http://proxy-same-host:8080/hermes/auth/callback
       authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
       invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
       signing_key: !Find [authentik_crypto.certificatekeypair, [name, authentik Self-signed Certificate]]
