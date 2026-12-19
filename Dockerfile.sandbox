@@ -11,6 +11,15 @@ COPY --chmod=0755 files/opencode-delegate /usr/local/bin/opencode-delegate
 ADD files/SKILL.md /opt/hermes/skills/ssh-sandbox/SKILL.md
 ADD files/opencode-delegation/SKILL.md /opt/hermes/skills/opencode-delegation/SKILL.md
 COPY --from=mcp_github_skills /app/skills/mcp-github/SKILL.md /opt/hermes/skills/mcp-github/SKILL.md
+# group 500, shared-access: the group through which the file servers reach the
+# workspace; the agent reads and writes their files through it
+RUN groupadd --gid 500 shared-access && usermod --append --groups shared-access ${RUN_USER}
+COPY --chmod=0644 files/sshd-authorized-keys.conf /etc/ssh/sshd_config.d/authorized-keys.conf
+# the folders of the agent's state, which the entrypoint gives mode 0700; the
+# gateway reads the same file
+COPY --chmod=0644 files/agent-state-folders /usr/local/share/hermes/agent-state-folders
+# COPY --chmod gives the folder it creates the mode of the file as well
+RUN chmod 0755 /usr/local/share/hermes
 ADD files/sandbox-entrypoint.sh /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]
 

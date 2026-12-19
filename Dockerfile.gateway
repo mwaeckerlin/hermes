@@ -17,11 +17,22 @@ COPY --chmod=0755 files/gateway-entrypoint.sh /entrypoint.sh
 COPY files/subscription-login/hermes_subscription_login_url.py files/subscription-login/install.py /opt/hermes-subscription-login/
 RUN /opt/hermes/.venv/bin/python3 /opt/hermes-subscription-login/install.py /opt/hermes-subscription-login
 COPY --chown=hermes:hermes files/subscription-login-plugin/plugin.yaml files/subscription-login-plugin/__init__.py /opt/hermes/plugins/subscription-login/
-# the API server of the gateway answers /health (gateway/platforms/api_server.py)
-# at the address the entrypoint wrote; the check prints its answer, or what it
-# waits for
+# the plugin that keeps the file tools in the agent's home in the sandbox and
+# out of the folders of its state, the list the sandbox gives mode 0700, and the
+# check that stops the start without it; root owns them, hermes only reads them
+COPY --chmod=0644 files/sandbox-paths-plugin/plugin.yaml files/sandbox-paths-plugin/__init__.py /opt/hermes/plugins/sandbox-paths/
+COPY --chmod=0644 files/agent-state-folders /usr/local/share/hermes/agent-state-folders
+# COPY --chmod gives the folders it creates the mode of the files as well, and
+# hermes could not enter them
+RUN chmod 0755 /opt/hermes/plugins/sandbox-paths /usr/local/share/hermes
+COPY files/check-sandbox-paths.py /check-sandbox-paths.py
+# healthy: the plugin sandbox-paths registered in hermes since the start and
+# config.yaml still enables it, and the API server of the gateway answers
+# /health (gateway/platforms/api_server.py) at the address the entrypoint
+# wrote; the check prints its answer, or what it waits for
+COPY --chmod=0644 files/gateway-healthcheck.py /gateway-healthcheck.py
 HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=60 \
-  CMD ["/opt/hermes/.venv/bin/python3", "-c", "import pathlib, sys, urllib.request\nfile = pathlib.Path('/run/hermes-api-server-host')\nhost = file.read_text().strip() if file.exists() else ''\nhost = '127.0.0.1' if host in ('', '0.0.0.0', '::') else f'[{host}]' if ':' in host else host\ntry:\n    print(urllib.request.urlopen(f'http://{host}:8642/health', timeout=5).read().decode()[:200])\nexcept Exception as error:\n    print(f'gateway API server on {host}:8642 not answering /health: {error}')\n    sys.exit(1)"]
+  CMD ["/opt/hermes/.venv/bin/python3", "/gateway-healthcheck.py"]
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["gateway", "run"]
 

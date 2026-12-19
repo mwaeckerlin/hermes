@@ -16,6 +16,9 @@ services:
       # Every setting is a variable of this file, rendered into config.yaml on
       # each start (unset/true); false keeps the config.yaml of the volume.
       OVERWRITE_CONFIG:
+      # umask of hermes; 0007 where the workspace of the sandbox is a folder of
+      # the user's home, as on the sandbox; empty: the default of the image
+      HERMES_UMASK:
       # Override auto-selected default model (e.g. "anthropic/claude-opus-4.6")
       HERMES_DEFAULT_MODEL:
       # ── LLM providers (all optional, set one or more) ──────────────────────
@@ -224,6 +227,16 @@ services:
       HERMES_TERMINAL_SSH_HOST:
       HERMES_TERMINAL_SSH_USER:
       HERMES_TERMINAL_SSH_PORT:
+      # the home of that user in the sandbox, where the file tools write; the
+      # plugin sandbox-paths keeps them out of its folders .ssh, .hermes,
+      # .config, .local, .cache and .docker. Default: /home/<HERMES_TERMINAL_SSH_USER>;
+      # a home in /opt/data or /tmp stops the start
+      HERMES_SANDBOX_HOME:
+      # the roots where hermes lets its file tools write; the image sets
+      # /opt/data, an operator may name more, separated by ':'. With the
+      # terminal backend ssh the gateway appends HERMES_SANDBOX_HOME; empty:
+      # hermes writes everywhere
+      HERMES_WRITE_SAFE_ROOT:
       HERMES_TERMINAL_TIMEOUT:
       HERMES_TERMINAL_LIFETIME:
       # ── Debug ────────────────────────────────────────────────────────────────
@@ -308,6 +321,10 @@ services:
       dockerfile: Dockerfile.sandbox
     environment:
       HERMES_SANDBOX_SSH_PUBLIC_KEY:
+      # umask of the agent's SSH sessions; 0007 where the workspace is a
+      # folder of the user's home that other services read and write through
+      # group 500, as on the gateway; empty: the default of the image
+      HERMES_UMASK:
       DOCKER_HOST: tcp://hermes-dind:2375
       MCP_GITHUB_URL: http://mcp-github:4000
       # the MCP servers of Gitea and GitLab, each holding its token, such as

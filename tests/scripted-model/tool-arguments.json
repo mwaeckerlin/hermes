@@ -1,4 +1,6 @@
 {
   "glob": { "pattern": "*" },
-  "subagent": { "agent": "general", "description": "child", "prompt": "Reply with exactly: child answer" }
+  "subagent": { "agent": "general", "description": "child", "prompt": "Reply with exactly: child answer" },
+  "write_file": { "path": "/home/somebody/umask-probe/written-by-the-file-tool.txt", "content": "written by the file tool\n" },
+  "terminal": { "command": "mkdir -p /home/somebody/umask-probe/shell && echo 'written by the shell' > /home/somebody/umask-probe/shell/written-by-the-shell.txt && echo \"session umask $(umask)\"" }
 }

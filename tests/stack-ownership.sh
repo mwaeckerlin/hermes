@@ -133,7 +133,7 @@ for kind in volume network; do
 done
 
 # every runner keeps a stack it cannot list, or one with a container of another owner
-for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh run-oidc.sh mcp-servers.sh opencode-local.sh run-swarm.sh audit.sh; do
+for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh run-oidc.sh mcp-servers.sh opencode-local.sh run-swarm.sh audit.sh umask.sh; do
     for listing in fail foreign unlabelled own_then_unlabelled; do
         _runner "${listing}" "${runner}"
         if [[ ${STATUS} -ne 0 ]] && ! _changed && [[ "${OUTPUT}" == *"could not be listed"* || "${OUTPUT}" == *"another owner, or of none"* ]]; then
@@ -145,7 +145,7 @@ for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh run-oidc
 done
 
 # a down that fails ends the runner, and nothing is built or started after it
-for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh run-oidc.sh mcp-servers.sh opencode-local.sh run-swarm.sh audit.sh; do
+for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh run-oidc.sh mcp-servers.sh opencode-local.sh run-swarm.sh audit.sh umask.sh; do
     : > "${FAKE_DOCKER_LOG}"
     OUTPUT=$(FAKE_PS=own FAKE_DOWN=fail bash "${ROOT}/tests/${runner}" 2>&1)
     STATUS=$?
@@ -183,7 +183,7 @@ else
     _fail "clean_removal_keeps_a_green_run_green" "exit ${STATUS}: ${OUTPUT}"
 fi
 # every runner of a compose stack removes it through stack_exit
-for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh run-oidc.sh mcp-servers.sh opencode-local.sh run-swarm.sh audit.sh; do
+for runner in run-e2e.sh run-isolation.sh run-alert.sh run-base-path.sh run-oidc.sh mcp-servers.sh opencode-local.sh run-swarm.sh audit.sh umask.sh; do
     if grep -q "stack_exit" "${ROOT}/tests/${runner}"; then
         _pass "${runner%.sh}_removes_its_stack_through_stack_exit"
     else
@@ -252,7 +252,7 @@ _label_check() {
     local docker="$1" file json status found
     UNLABELLED=""
     LABEL_FAILURE=""
-    for file in test/docker-compose.yml tests/mcp-servers.yml tests/opencode-local.yml tests/base-path/docker-compose.yml tests/oidc/docker-compose.yml tests/audit/docker-compose.yml; do
+    for file in test/docker-compose.yml tests/mcp-servers.yml tests/opencode-local.yml tests/base-path/docker-compose.yml tests/oidc/docker-compose.yml tests/audit/docker-compose.yml tests/umask.yml; do
         # AUTHENTIK_VERSION: tests/oidc/docker-compose.yml requires it to be set, as tests/run-oidc.sh does
         json=$(cd "${ROOT}" && bash -c 'source tests/stack.sh; export AUTHENTIK_VERSION=; "$1" compose --env-file /dev/null -f "$2" config --format json' _ "${docker}" "${file}" 2>&1)
         status=$?

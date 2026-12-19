@@ -32,10 +32,10 @@ def route(config, name="alert"):
     return config["platforms"]["webhook"]["extra"]["routes"][name]
 
 
-def test_no_webhook_and_no_plugin_without_their_variables(tmp_path):
+def test_no_webhook_and_only_sandbox_paths_without_their_variables(tmp_path):
     _, config = render(tmp_path)
     assert "platforms" not in config
-    assert "plugins" not in config
+    assert config["plugins"] == {"enabled": ["sandbox-paths"]}
 
 
 def test_alert_route_delivers_without_the_agent(tmp_path):
@@ -77,7 +77,7 @@ def test_template_values_cannot_inject_keys(tmp_path):
 @pytest.mark.parametrize("value", [LOGIN, f"  {LOGIN}  "])
 def test_login_url_enables_the_plugin(tmp_path, value):
     _, config = render(tmp_path, LITELLM_SUBSCRIPTION_LOGIN_URL=value)
-    assert config["plugins"] == {"enabled": ["subscription-login"]}
+    assert config["plugins"] == {"enabled": ["sandbox-paths", "subscription-login"]}
 
 
 def test_sections_replaced_from_the_environment(tmp_path):

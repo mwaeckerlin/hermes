@@ -421,15 +421,20 @@ platforms:
 # =============================================================================
 # Plugins
 # =============================================================================
+# sandbox-paths keeps the file tools in the agent's home in the sandbox and out
+# of the folders of its state; the gateway does not start without it.
 # subscription-login posts LITELLM_SUBSCRIPTION_LOGIN_URL into a conversation
 # whose subscription model failed; hermes loads a general plugin only when
 # plugins.enabled names it.
 {% if HERMES_PLUGINS_YAML | default('') %}
 plugins: {{ HERMES_PLUGINS_YAML }}
-{% elif LITELLM_SUBSCRIPTION_LOGIN_URL | default('') | trim %}
+{% else %}
 plugins:
   enabled:
+    - sandbox-paths
+{% if LITELLM_SUBSCRIPTION_LOGIN_URL | default('') | trim %}
     - subscription-login
+{% endif %}
 {% endif %}
 
 # =============================================================================

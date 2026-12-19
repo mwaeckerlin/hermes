@@ -2,6 +2,15 @@
 
 HERMES_HOME="${HERMES_HOME:-/opt/data}"
 
+# HERMES_UMASK: the umask of hermes and of what it starts; empty: the image
+# keeps its default
+case "${HERMES_UMASK:-}" in
+  ""|[0-7]|[0-7][0-7]|[0-7][0-7][0-7]|0[0-7][0-7][0-7]) ;;
+  *)
+    echo "ERROR: HERMES_UMASK is '${HERMES_UMASK}'; it must be an octal umask from 0 to 0777, such as 0007, or empty for the default of the image" >&2
+    exit 1 ;;
+esac
+
 mask_set() {
   _name="$1"
   eval "_value=\${${_name}:-}"
@@ -155,6 +164,33 @@ EOF
 chown -R hermes:hermes "${HERMES_HOME}/.ssh"
 chmod 700 "${HERMES_HOME}/.ssh"
 chmod 600 "${HERMES_HOME}/.ssh/config"
+
+# HERMES_SANDBOX_HOME: the home of the agent's user in the sandbox, where its
+# file tools write over SSH. The plugin sandbox-paths keeps the file tools in
+# this home and out of the folders of the agent's state
+_ssh_user="${HERMES_TERMINAL_SSH_USER:-somebody}"
+case "${_ssh_user}" in
+  [a-z_]*) case "${_ssh_user}" in *[!a-z0-9_-]*) _ssh_user_valid=false ;; *) _ssh_user_valid=true ;; esac ;;
+  *) _ssh_user_valid=false ;;
+esac
+if [ "${_ssh_user_valid}" != true ] && [ -z "${HERMES_SANDBOX_HOME:-}" ]; then
+  echo "ERROR: HERMES_TERMINAL_SSH_USER is '${_ssh_user}'; it must be a user name such as somebody, or HERMES_SANDBOX_HOME must name the home of that user in the sandbox" >&2
+  exit 1
+fi
+export HERMES_SANDBOX_HOME="${HERMES_SANDBOX_HOME:-/home/${_ssh_user}}"
+case "${HERMES_SANDBOX_HOME}" in
+  /|*//*|*/./*|*/../*|*/|*/.|*/..|*[!A-Za-z0-9._/-]*|[!/]*)
+    echo "ERROR: HERMES_SANDBOX_HOME is '${HERMES_SANDBOX_HOME}'; it must be the absolute path of the agent's home in the sandbox, such as /home/somebody, without '.', '..' or a trailing slash, and not /" >&2
+    exit 1 ;;
+esac
+# hermes' writers on the gateway's own disk accept every write root, so the
+# home must not name the gateway's data or its temporary files
+case "${HERMES_SANDBOX_HOME}" in
+  /opt/data|/opt/data/*|"${HERMES_HOME}"|"${HERMES_HOME}"/*|/tmp|/tmp/*)
+    echo "ERROR: HERMES_SANDBOX_HOME is '${HERMES_SANDBOX_HOME}'; it lies in ${HERMES_HOME} or /tmp, where the gateway keeps its own data and temporary files, and hermes would write there for the agent; give the home of the agent's user in the sandbox, such as /home/somebody" >&2
+    exit 1 ;;
+esac
+
 # TERMINAL_SSH_KEY is the env var Hermes reads for the SSH private key path.
 export TERMINAL_SSH_KEY="${_ssh_key_dir}/hermes-sandbox"
 # the key is on disk now; the agent's process does not carry it
@@ -277,6 +313,41 @@ fi
 echo "Active config file: ${HERMES_HOME}/config.yaml"
 /opt/hermes/.venv/bin/python3 /check-isolation.py "${HERMES_HOME}/config.yaml"
 
+echo "==== Setting the Write Roots of the File Tools ===="
+# HERMES_WRITE_SAFE_ROOT of the image names /opt/data alone, and hermes checks
+# a path the file tools write over SSH against it too, so with the backend ssh
+# the home in the sandbox joins the roots that the image or the operator named,
+# once, at the end. An empty value lets hermes write everywhere, and stays
+# empty. The backend is read as hermes reads it (hermes_cli/terminal_env.py):
+# terminal.backend of config.yaml wherever the key stands, also empty or null;
+# only where it is missing, the older terminal.env_type, unless that is null.
+# A value of null leaves TERMINAL_ENV, else local
+if ! _terminal_backend=$(/opt/hermes/.venv/bin/python3 -c '
+import os, sys
+from ruamel.yaml import YAML
+from hermes_cli.terminal_env import normalize_terminal_mapping
+config = YAML(typ="safe").load(open(sys.argv[1])) or {}
+terminal = normalize_terminal_mapping(config.get("terminal") if isinstance(config, dict) else None)
+backend = terminal.get("backend")
+print(os.environ.get("TERMINAL_ENV", "local") if backend is None else backend)
+' "${HERMES_HOME}/config.yaml"); then
+  echo "ERROR: the terminal backend cannot be read from ${HERMES_HOME}/config.yaml; without it the gateway cannot tell whether the file tools write in the sandbox, so it does not start" >&2
+  exit 1
+fi
+echo "Terminal backend: '${_terminal_backend}'"
+if [ "${_terminal_backend}" = ssh ]; then
+  if [ -n "${HERMES_WRITE_SAFE_ROOT:-}" ]; then
+    case ":${HERMES_WRITE_SAFE_ROOT}:" in
+      *":${HERMES_SANDBOX_HOME}:"*) ;;
+      *) HERMES_WRITE_SAFE_ROOT="${HERMES_WRITE_SAFE_ROOT}:${HERMES_SANDBOX_HOME}" ;;
+    esac
+    export HERMES_WRITE_SAFE_ROOT
+  fi
+else
+  echo "The file tools and the terminal run inside the gateway, beside its secrets; ${HERMES_SANDBOX_HOME} does not join the write roots"
+fi
+echo "Write roots of the file tools: ${HERMES_WRITE_SAFE_ROOT:-(all, HERMES_WRITE_SAFE_ROOT is empty)}"
+
 echo "==== Removing PID and Lock Links of Images up to 1.0.8 ===="
 # hermes refuses a symlinked gateway.lock (O_NOFOLLOW) and clears stale gateway.pid and lock files itself (gateway/status.py)
 for f in gateway.pid gateway.lock; do
@@ -338,6 +409,13 @@ if [ "$(stat -c '%u' "${HERMES_HOME}")" != "10000" ]; then
   chown -R hermes:hermes "${HERMES_HOME}"
 fi
 
+# the plugin sandbox-paths writes the file active here when it registers in the
+# process of `gateway run`; the HEALTHCHECK fails without it
+# (/gateway-healthcheck.py)
+mkdir -p /run/sandbox-paths
+chown hermes:hermes /run/sandbox-paths
+chmod 0755 /run/sandbox-paths
+
 # Drop root privileges using Python's os.setuid/os.setgid + os.execv.
 # This is the most reliable way to switch users while preserving the full
 # environment block: os.execv() replaces the process image directly (no shell,
@@ -358,6 +436,13 @@ os.environ['USER'] = p.pw_name
 os.environ['LOGNAME'] = p.pw_name
 os.execv(sys.argv[1], sys.argv[1:])
 "
+
+# only now: the files root wrote above belong to root, and hermes reads them as
+# another user
+if [ -n "${HERMES_UMASK:-}" ]; then
+  umask "${HERMES_UMASK}"
+  echo "Umask of hermes: ${HERMES_UMASK}"
+fi
 
 # Hindsight left the hermes core: its memory provider is a catalog plugin that
 # hermes installs into the data volume, at the commit its catalog pins, with
@@ -389,6 +474,13 @@ if [ "${HERMES_MEMORY_PROVIDER:-}" = "hindsight" ] && [ ! -d "${HERMES_HOME}/plu
     sleep 10
   done
 fi
+
+echo "==== Checking the Plugin sandbox-paths ===="
+# without it the file tools could write in the folders of the agent's state
+/opt/hermes/.venv/bin/python3 -c "${_as_hermes}" /opt/hermes/.venv/bin/python3 /check-sandbox-paths.py || exit 1
+# only the hermes started below may leave the file the HEALTHCHECK asks for;
+# a restarted container still holds the one of its earlier hermes
+rm -f /run/sandbox-paths/active
 
 echo "Dropping root privileges"
 exec /opt/hermes/.venv/bin/python3 -c "${_as_hermes}" /opt/hermes/.venv/bin/hermes "$@"

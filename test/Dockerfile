@@ -9,12 +9,14 @@ ARG DASHBOARD_IMAGE
 FROM ${DASHBOARD_IMAGE} AS dashboard
 FROM ${GATEWAY_IMAGE}
 USER root
-RUN mkdir -p /work/files/todo-plugin /work/files/pairing-plugin /work/files/subscription-login-plugin /work/home \
+RUN mkdir -p /work/files/todo-plugin /work/files/pairing-plugin /work/files/subscription-login-plugin /work/files/sandbox-paths-plugin /work/home \
  && cp /render-config.py /work/files/render-config.py \
  && cp /config.yaml.j2.default /work/files/config.yaml.j2 \
  && cp /hindsight-config.json.j2 /work/files/hindsight-config.json.j2 \
  && cp /check-isolation.py /work/files/check-isolation.py \
- && cp /opt/hermes/plugins/subscription-login/__init__.py /opt/hermes/plugins/subscription-login/plugin.yaml /work/files/subscription-login-plugin/
+ && cp /opt/hermes/plugins/subscription-login/__init__.py /opt/hermes/plugins/subscription-login/plugin.yaml /work/files/subscription-login-plugin/ \
+ && cp /opt/hermes/plugins/sandbox-paths/__init__.py /opt/hermes/plugins/sandbox-paths/plugin.yaml /work/files/sandbox-paths-plugin/ \
+ && cp /usr/local/share/hermes/agent-state-folders /work/files/agent-state-folders
 COPY --from=dashboard /opt/hermes/plugins/todo/dashboard/api.py /opt/hermes/plugins/todo/dashboard/storage.py /work/files/todo-plugin/
 COPY --from=dashboard /opt/hermes/plugins/pairing/dashboard/api.py /work/files/pairing-plugin/
 COPY --from=dashboard /opt/hermes/plugins/subscriptions/dashboard/api.py /work/files/subscriptions-plugin/

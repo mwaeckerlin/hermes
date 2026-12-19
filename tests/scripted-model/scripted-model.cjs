@@ -1,14 +1,16 @@
 // The model of the OpenCode servers in tests/opencode-delegation.sh and
-// tests/opencode-id-order.cjs. It answers from templates, so a run takes the
-// same steps every time; no real model is tested. The proxy of
-// tests/model-proxy.cjs stands before it and sets when a request arrives.
+// tests/opencode-id-order.cjs, and of the hermes gateway in tests/umask.sh.
+// It answers from templates, so a run takes the same steps every time; no
+// real model is tested. For OpenCode, the proxy of tests/model-proxy.cjs
+// stands before it and sets when a request arrives.
 // It answers GET /v1/models and POST /v1/chat/completions of the
 // OpenAI-compatible API of Ollama, streamed (stream: true) and plain, and
 // chooses the answer from the request:
 //   - a request without tools, such as the title of a session: FIXED
 //   - the newest user message that says «with exactly:» is the prompt; where
 //     it says «Use the <tool> tool», the answer calls that tool with its
-//     arguments of tool-arguments.json, until a tool result follows the prompt
+//     arguments of tool-arguments.json, until a tool result follows the prompt;
+//     «Use the <tool> tool with {<JSON>}, then» replaces the arguments it names
 //   - where it says «Reply to every later message with exactly: <text>», the
 //     answer is that text once an assistant message follows the prompt
 //   - else the text after its last «reply with exactly:», up to a period
@@ -22,7 +24,8 @@
 // in one delta, finish_reason stop or tool_calls, and the usage in a chunk of
 // its own without choices, which Ollama sends only when the request asks for
 // it with stream_options.include_usage.
-// Logs each answer as ANSWER <status> <method> <path> <kind> <what>. Listens
+// Logs each answer as ANSWER <status> <method> <path> <kind> <what>, and the
+// newest tool result of a request as RESULT <first 400 characters>. Listens
 // on port 8000. Started as `node <directory>/scripted-model.cjs`.
 const http = require("http")
 const fs = require("fs")
@@ -43,7 +46,8 @@ function choose(request) {
   const after = messages.slice(at + 1)
   const tool = prompt.match(/Use the (\w+) tool/)?.[1]
   if (tool && !after.some((message) => message.role === "tool")) {
-    return { kind: "tool-call", tool, arguments: argumentsOf(request, tool), call: `call_${String(++calls).padStart(8, "0")}` }
+    const given = prompt.match(/Use the \w+ tool with (\{.*?\}), then/)?.[1]
+    return { kind: "tool-call", tool, arguments: argumentsOf(request, tool, given ? JSON.parse(given) : {}), call: `call_${String(++calls).padStart(8, "0")}` }
   }
   const later = prompt.match(/Reply to every later message with exactly: ([^.\n]+)/)?.[1]
   if (later && after.some((message) => message.role === "assistant")) return { kind: "text", text: later.trim() }
@@ -55,8 +59,8 @@ function choose(request) {
 // recorded call of the subagent tool of OpenCode 2 exists, so a key takes the
 // value of tool-arguments.json of the same name, or of a name it contains or that contains
 // it, such as subagent_type the value of agent.
-function argumentsOf(request, tool) {
-  const given = ARGUMENTS[tool] ?? {}
+function argumentsOf(request, tool, overrides = {}) {
+  const given = { ...(ARGUMENTS[tool] ?? {}), ...overrides }
   const keys = Object.keys(request.tools.find((offered) => offered.function?.name === tool)?.function?.parameters?.properties ?? {})
   if (!keys.length) return given
   const value = (key) => given[key] ?? Object.entries(given)
@@ -83,6 +87,8 @@ http.createServer((req, res) => {
       res.writeHead(404, { "content-type": "text/plain" })
       return res.end("404 page not found")
     }
+    const result = request.messages.findLast((message) => message.role === "tool")
+    if (result) console.log("RESULT", text(result.content).slice(0, 400).replace(/\s+/g, " "))
     const answer = choose(request)
     const values = { model: request.model, text: answer.text, tool: answer.tool, arguments: JSON.stringify(answer.arguments), call: answer.call }
     let body = fill(template(`${answer.kind}.${request.stream ? "sse" : "json"}`), values)

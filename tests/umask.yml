@@ -1,0 +1,105 @@
+# Stack of tests/umask.sh: the real gateway and sandbox images, twice, once
+# with HERMES_UMASK=0007 on both and once without it, and the scripted model of
+# tests/scripted-model, whose files tests/umask.sh copies into its container.
+# The sandbox with HERMES_UMASK keeps its workspace in a volume.
+# Each gateway drives its own sandbox; the gateways of `gateway run` start
+# hermes as production does and serve no request.
+# tests/stack.sh names the compose project and the owner label of the stack;
+# the machine queue attributes the containers to the run that started them, and
+# a runner removes only a stack whose containers carry its owner
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  hermes.e2e-owner: ${E2E_OWNER:?run the stack through the runners of tests/}
+
+x-gateway: &gateway
+  labels: *labels
+  image: ${HERMES_GATEWAY_IMAGE:?run the stack through the runners of tests/}
+  # as the gateway service of docker-compose.yml
+  init: true
+  environment: &gateway-environment
+    HERMES_SANDBOX_SSH_PRIVATE_KEY: ${HERMES_UMASK_TEST_PRIVATE_KEY:-}
+    LITELLM_BASE_URL: http://umask-model:8000/v1
+    LITELLM_DEFAULT_MODEL: delegation-model:latest
+    HERMES_TERMINAL_SSH_HOST: umask-sandbox
+    HERMES_UMASK: "0007"
+  networks:
+    - umask
+
+services:
+  umask-model:
+    labels: *labels
+    image: ${HERMES_SANDBOX_IMAGE:?run the stack through the runners of tests/}
+    user: "65534:65534"
+    entrypoint: ["node", "/tmp/scripted-model/scripted-model.cjs"]
+    networks:
+      - umask
+
+  umask-sandbox:
+    labels: *labels
+    image: ${HERMES_SANDBOX_IMAGE:?run the stack through the runners of tests/}
+    environment:
+      # the key tests/umask.sh creates for its run
+      HERMES_SANDBOX_SSH_PUBLIC_KEY: &key ${HERMES_UMASK_TEST_PUBLIC_KEY:-}
+      HERMES_UMASK: "0007"
+    # the workspace outlives the restart of tests/umask.sh, as in production
+    volumes:
+      - umask-workspace:/home/somebody
+    networks:
+      - umask
+
+  umask-sandbox-default:
+    labels: *labels
+    image: ${HERMES_SANDBOX_IMAGE:?run the stack through the runners of tests/}
+    environment:
+      HERMES_SANDBOX_SSH_PUBLIC_KEY: *key
+    networks:
+      - umask
+
+  umask-gateway:
+    <<: *gateway
+    volumes:
+      - umask-data:/opt/data
+      # a folder of its own at the path of the agent's home in the sandbox,
+      # writable for hermes, where no file of the agent may land
+      - umask-gateway-home:/home/somebody
+
+  umask-gateway-default:
+    <<: *gateway
+    environment:
+      <<: *gateway-environment
+      HERMES_TERMINAL_SSH_HOST: umask-sandbox-default
+      HERMES_UMASK: ""
+    volumes:
+      - umask-default-data:/opt/data
+
+  umask-gateway-run:
+    <<: *gateway
+    volumes:
+      - umask-run-data:/opt/data
+
+  umask-gateway-run-default:
+    <<: *gateway
+    environment:
+      <<: *gateway-environment
+      HERMES_TERMINAL_SSH_HOST: umask-sandbox-default
+      HERMES_UMASK: ""
+    volumes:
+      - umask-run-default-data:/opt/data
+
+volumes:
+  umask-workspace:
+    labels: *labels
+  umask-data:
+    labels: *labels
+  umask-gateway-home:
+    labels: *labels
+  umask-default-data:
+    labels: *labels
+  umask-run-data:
+    labels: *labels
+  umask-run-default-data:
+    labels: *labels
+
+networks:
+  umask:
+    labels: *labels

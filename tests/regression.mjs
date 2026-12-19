@@ -43,6 +43,8 @@ const CASES = [
   { id: "opencode", script: "test:opencode", requires: ["build"], stack: "hermes-opencode", memoryGB: 2 },
   { id: "mcp", script: "test:mcp", requires: ["build"], stack: "hermes-mcp-servers", memoryGB: 2 },
   { id: "alert", script: "test:alert", requires: ["build-test"], stack: "hermes-test", memoryGB: 4 },
+  // umask: peak 0.65 GiB over its containers, docker stats every 5 s, 2026-12-17
+  { id: "umask", script: "test:umask", requires: ["build"], stack: "hermes-umask", memoryGB: 2 },
 ];
 const IDS = CASES.map((c) => c.id);
 const JOURNAL = resolve(process.env.REGRESSION_JOURNAL?.trim() || "build/regression.json");

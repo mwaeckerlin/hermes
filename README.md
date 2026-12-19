@@ -137,6 +137,22 @@ The gateway clears `HERMES_INTERACTIVE` and adds an instruction against asking f
 
 The production stack applies `no-new-privileges` to the gateway, dashboard and sandbox, and limits the sandbox to 256 processes. The gateway's startup prepares its files as root, then switches to the `hermes` user before running Hermes. The dashboard retains upstream's s6 initialization, which starts as root and launches the dashboard as `hermes`.
 
+#### File tools
+
+The agent's file tools `write_file` and `patch` write over SSH in the agent's home in the sandbox, `HERMES_SANDBOX_HOME`. Its default is `/home/` followed by `HERMES_TERMINAL_SSH_USER`, so `/home/somebody`. The hermes image sets `HERMES_WRITE_SAFE_ROOT=/opt/data`, and hermes checks every path of a file tool against it, also a path the tool writes in the sandbox; with `/opt/data` alone, every write of a file tool fails. With the terminal backend `ssh`, which the image renders into `config.yaml`, the gateway therefore appends `HERMES_SANDBOX_HOME` to `HERMES_WRITE_SAFE_ROOT`, and its start log names the result in the line `Write roots of the file tools:`. The roots that the image or the operator set stay as they are, in their order. A list that already names the home stays unchanged. An empty value lets hermes write everywhere and stays empty. A `HERMES_SANDBOX_HOME` of `/`, a relative path, one with `.`, `..` or a trailing slash, and one in `/opt/data` or `/tmp` stops the start.
+
+Another terminal backend, set with `HERMES_TERMINAL_YAML` or in a `config.yaml` kept with `OVERWRITE_CONFIG=false`, runs the file tools and the terminal inside the gateway, beside its secrets. With such a backend the home does not join the write roots, the start log says so, and the plugin `sandbox-paths` passes the calls of the file tools unchanged to hermes' own guards.
+
+The credential guards of hermes protect only the homes of the gateway, never the home in the sandbox. The gateway's plugin `sandbox-paths` checks every call of `write_file` and `patch` on the backend `ssh`, including each file a patch names. It resolves each path with the same hermes function the tool uses before the write: `~` is the home the sandbox reports, and a relative path starts in the session's folder there. It refuses a path with `..`, a path it cannot resolve, a path outside `HERMES_SANDBOX_HOME`, and a path in a folder where the agent keeps its state: `.ssh`, `.hermes`, `.config`, `.local`, `.cache` and `.docker`. That list is `files/agent-state-folders`, which the sandbox also reads to give these folders mode 0700. The refusal becomes the result of the tool call. An allowed `write_file`, and an allowed `patch` with `path`, get the resolved path as their argument, so the tool writes exactly the path the plugin checked. The terminal tool still reaches these folders with the rights of the agent's user. `text_to_speech` writes its audio file on the gateway's own disk, where a path under the sandbox home now passes hermes' check, so the plugin refuses an `output_path` under that home, also through a link; the same holds for a file tool whose task runs on another backend. Every other path stays as hermes handles it.
+
+The gateway does not start when the plugin is missing, does not load, or is not named in `plugins.enabled`. An operator who sets `HERMES_PLUGINS_YAML`, or keeps `config.yaml` with `OVERWRITE_CONFIG=false`, names `sandbox-paths` there. On the first start after an upgrade from 1.0.20, the dashboard migrates the `config.yaml` on the shared volume, and its migration can write `plugins.enabled` without `sandbox-paths`. When that write falls between the gateway's check and the moment hermes loads its plugins, hermes runs without the plugin. The plugin therefore writes the process id of the gateway, started as `hermes gateway run` or as `hermes gateway` without a subcommand, to `/run/sandbox-paths/active` when it registers in that process; a command such as `hermes status`, which loads the plugins too, leaves the file alone. The entrypoint removes the file before hermes starts. The health check of the gateway fails when the file is missing or names no running `hermes gateway run`, and also when `config.yaml` no longer enables the plugin, because the next reload of the plugins would drop it. Docker Swarm then replaces the task, and the new start writes `config.yaml` again, unless `OVERWRITE_CONFIG=false` keeps it. With the health check of the image, 120 seconds of start period and then 60 failed checks 30 seconds apart, the replacement comes about 32 minutes after the start. Docker Compose shows the gateway as `unhealthy` and restarts nothing.
+
+The plugin calls functions of hermes that hermes does not publish as an interface, such as `patch_shape` and `_resolve_path_for_task`. When a hermes update renames or removes one of them, the plugin does not load, and the start stops with `ERROR: the plugin sandbox-paths did not load:` followed by the error.
+
+Limitation: the plugin checks the path that the call names, and no link in the sandbox. hermes writes over SSH with `mkdir -p`, `mktemp` and `mv`, which follow a link in a folder of the path and in its last part. A link `~/work -> ~/.ssh` or `~/notes.txt -> ~/.ssh/rc` makes an allowed write land in a folder of the agent's state, and mode 0700 does not stop the agent itself. Group 500 can create such links in the root of the workspace, which it may write. The terminal tool reaches these folders anyway.
+
+Limitation: every writer of hermes on the gateway's own disk that checks `HERMES_WRITE_SAFE_ROOT` accepts a path under `HERMES_SANDBOX_HOME` there, `text_to_speech` among them. The plugin refuses that path for `text_to_speech` and for the file tools of a task on another backend, and knows no other writer. The gateway image has no folder at that path, because `/home` is empty, and the start refuses a home in `/opt/data` or `/tmp`, where hermes keeps its own data and temporary files.
+
 #### Networks and access
 
 Separate Docker networks connect the gateway and sandbox, dashboard and gateway, sandbox and Docker daemon, sandbox and GitHub MCP server, and sandbox and OpenCode gateway. The alert sender joins `grafana-gateway`. The full service layout appears in [Architecture](#architecture).
@@ -485,6 +501,8 @@ Automatic language matching (`model_overrides.enabled: true`, the default) instr
 
 `HERMES_TTS_YAML` replaces the entire TTS section, including those individual settings.
 
+While the agent's home in the sandbox is one of the write roots, which the backend `ssh` makes it, the plugin `sandbox-paths` refuses an `output_path` of `text_to_speech` under that home, because the tool writes on the gateway's own disk ([File tools](#file-tools)). Every other `output_path` stays as hermes handles it.
+
 ### Vision
 
 Hermes configures the model for images under `auxiliary.vision`. The template selects the provider in this order: OpenRouter, Anthropic, Google, OpenAI, LiteLLM. Explicit vision settings replace the fields supported by the selected branch:
@@ -747,6 +765,48 @@ npm run stop
 ### Backup and restore
 
 The stack keeps gateway and dashboard state in `hermes-data`, sandbox files in `hermes-workspace` and inner Docker data in `hermes-docker`. Stop the stack before backing up these volumes so its processes cannot change the files during the copy. Preserve file ownership when restoring them, then start the stack with the restored volumes attached. Hindsight memory belongs to the separately deployed Hindsight service and needs its own backup.
+
+### File permissions
+
+The workspace of the agent is the volume at `/home/somebody` in `hermes-sandbox`. The shipped `docker-compose.yml` keeps it in the volume `hermes-workspace` and sets no umask:
+
+```yaml
+services:
+  hermes-sandbox:
+    volumes:
+      - hermes-workspace:/home/somebody
+```
+
+In the homes layout, the workspace is the folder `home/<user>/ai/agents/<agent>/` of the user's home, which Nextcloud, Jellyfin and Immich serve through group 500, and the sandbox and the gateway get `HERMES_UMASK`:
+
+```yaml
+services:
+  hermes-gateway:
+    environment:
+      HERMES_UMASK: "0007"
+  hermes-sandbox:
+    environment:
+      HERMES_UMASK: "0007"
+    volumes:
+      - /srv/ceph/home/<user>/ai/agents/<agent>:/home/somebody
+```
+
+On every start, the entrypoint of the sandbox gives the root of the workspace group 500 and mode 2770. The setgid bit gives every new file and folder group 500. On a folder with an ACL, the group bits of the mode are the ACL mask, so mode 2770 keeps the ACL entries of the root in force; the entrypoint does not change the default ACL. It changes nothing below the root: every file keeps its owner, group and mode, whoever wrote it. The agent's user `somebody` is a member of group 500, `shared-access`, so it reads and writes the files other services leave there. sshd reads the key of the gateway from `/etc/ssh/authorized_keys/somebody`, owned by root with mode 0644 and written by the entrypoint on every start, with `StrictModes yes`: a key file below a home its group may write would be refused. An older `~/.ssh/authorized_keys` stays in the workspace and is no longer read.
+
+The agent keeps its own state in `.ssh`, `.hermes`, `.config`, `.local`, `.cache` and `.docker` of the workspace: its SSH keys, the skills and credential files hermes copies in, the configuration of tools such as gh and Docker, and the sessions of OpenCode. On every start, the entrypoint gives each of these folders the owner `somebody` and mode 0700, so group 500 opens none of them, even where the default ACL of the home grants it access. Where a link or a file stands in place of one of these folders, the sandbox does not start and names it. The user `somebody` creates a missing folder and sets the mode; root only gives a folder of another owner to `somebody`, and changes the entry itself, never the target of a link put there in the meantime. Files the agent writes into its workspace belong to its user and are visible in his file tools, including credentials the agent stores there itself, for example `~/.npmrc`. Credentials from the deploy lie in 0700 folders or outside the home.
+
+Mode 2770 on the root lets group 500 create, rename and delete every entry in it, because Nextcloud must be able to delete the agent's files. A program of group 500 can therefore also put files in place that the agent's sessions run or read: `.profile` and `.bashrc`, which bash reads in every SSH session of the agent, `.gitconfig`, whose `core.fsmonitor` names a program git starts, or a folder `.ssh` with an `rc` file, which sshd runs at each login, after renaming the agent's own folder away. The agent runs them with its own rights, which include the operations of the MCP servers on GitHub, Gitea and GitLab. In the homes layout, group 500 reaches a home only through the tools of the user it belongs to, such as his Nextcloud, so only that user's own tools can change the files his agent starts with. A workspace that a program of another user reaches through group 500 belongs outside that home.
+
+`HERMES_UMASK` sets the umask on `hermes-sandbox` and `hermes-gateway`. Set it on both. Unset or empty, both keep the default of their images. In the sandbox, `pam_umask` gives the agent's SSH sessions umask 0002, because `/etc/login.defs` of the image sets `USERGROUPS_ENAB yes` and no `UMASK`, and the user `somebody` has a group of its own name: the agent creates files with mode 664 and folders with 2775, readable for everybody and writable for group 500. Hermes in the gateway runs with umask 0022. With `0007`, every new file and folder is readable and writable for group 500 and closed to others. The file tool of the agent sets the mode of every new file to read and write minus the umask, so it follows the setting as the shell does. Mode 2770 on the root keeps others out of the workspace either way, but a file the agent copies or moves out of it keeps its mode. A value that is no octal umask from 0 to 0777 stops the start with an error that names the setting.
+
+| Service | What gets the umask |
+|---|---|
+| `hermes-sandbox` | Every SSH session of the agent and every program it starts: its shell commands, its file tool, the files hermes copies into the sandbox, git, OpenCode and the Docker client. The entrypoint passes the value to `pam_umask`, which sets the umask of each SSH session. |
+| `hermes-gateway` | Hermes, the Hindsight plugin install and every program hermes starts. The files root writes before hermes starts keep the default, because hermes reads them as another user. |
+
+A file the agent changes keeps its mode. A file hermes copies into the sandbox, such as a skill, keeps at most the mode of its source.
+
+The default stays the one of the images because the mode travels with a file. `COPY` in a Dockerfile keeps the mode a file has in the build context and gives the file to root, so a program that runs as another user in the built image cannot read a file the agent wrote under `0007`. With `HERMES_UMASK=0007`, a Dockerfile the agent builds sets the modes itself, such as `COPY --chmod=644`.
 
 ### Task storage
 

@@ -1,0 +1,12 @@
+# The folders of the agent's home in the sandbox where it keeps its state:
+# keys, the skills and credential files hermes copies in, the configuration of
+# tools such as gh and Docker, and the sessions of OpenCode. The sandbox gives
+# each of them mode 0700 on every start (files/sandbox-entrypoint.sh), and the
+# file tools of the gateway write in none of them (files/sandbox-paths-plugin).
+# One name per line; a line starting with # is a comment.
+.ssh
+.hermes
+.config
+.local
+.cache
+.docker
