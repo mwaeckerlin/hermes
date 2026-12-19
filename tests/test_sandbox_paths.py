@@ -44,14 +44,14 @@ def resolve_local(raw, task_id):
 
 
 def shape(args):
-    from tools.patch_parser import patch_shape
+    from tools.builtin.files.v4a import patch_shape
 
     found = patch_shape(args)
     return found.value if found else None
 
 
 def guard(backend="ssh", resolver=resolve, home_on_gateway=True):
-    from tools.file_tools import _collect_v4a_header_paths
+    from tools.builtin.files.tool import _collect_v4a_header_paths
     from utils.path_safety import has_traversal_component
 
     return plugin.Guard(HOME, plugin.state_folders(ROOT / "files" / "agent-state-folders"), resolver,
@@ -283,6 +283,37 @@ def test_text_to_speech_elsewhere_is_unchanged(path):
 def test_text_to_speech_is_unchanged_while_no_root_holds_the_home():
     assert guard(home_on_gateway=False)(tool_name="text_to_speech", args={
         "text": "hi", "output_path": f"{HOME}/speech.mp3"}, task_id="t") is None
+
+
+@pytest.mark.parametrize("tool_name, args", [
+    ("write_file", {"path": f"{HOME}/notes.txt", "content": "x"}),
+    ("patch", {"path": f"{HOME}/notes.txt", "old_string": "a", "new_string": "b"}),
+    ("read_file", {"path": f"{HOME}/notes.txt"}),
+    ("search_files", {"pattern": "x", "path": HOME}),
+    ("terminal", {"command": "ls"}),
+])
+def test_a_stored_ssh_machine_as_device_is_refused(tool_name, args):
+    # hermes runs the call on that machine after this hook checked the path in the sandbox
+    assert "SSH machine stored in the gateway" in message(
+        guard()(tool_name=tool_name, args={**args, "device": "server-01"}, task_id="t"))
+
+
+@pytest.mark.parametrize("device", [None, "", "agent"])
+def test_the_own_backend_as_device_is_checked_as_before(device):
+    assert modified_path(guard()(tool_name="write_file", args={
+        "path": "notes.txt", "content": "x", "device": device}, task_id="t")) == f"{HOME}/notes.txt"
+    assert guard()(tool_name="terminal", args={"command": "ls", "device": device}, task_id="t") is None
+
+
+@pytest.mark.parametrize("tool_name, args", [
+    ("write_file", {"path": "notes.txt", "content": "x"}),
+    ("write_file", {"path": "/Users/somebody/x", "content": "x"}),
+    ("patch", {"path": "notes.txt", "old_string": "a", "new_string": "b"}),
+    ("terminal", {"command": "ls"}),
+])
+def test_the_users_own_computer_as_device_passes_unchanged(tool_name, args):
+    # the paths are paths of the user's computer, which he connects in his app
+    assert guard()(tool_name=tool_name, args={**args, "device": "user"}, task_id="t") is None
 
 
 def test_other_tools_pass():

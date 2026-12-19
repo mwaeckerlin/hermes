@@ -340,7 +340,7 @@ refused_write file_tool_refuses_a_path_above_the_home ../outside /home/outside
 # patches of a file in a folder of the agent's state, which holds the line «a»,
 # so a patch that passed would leave the line of the file tool in it. hermes
 # offers the patch tool the V4A body `patch` only when the main model is of the
-# OpenAI family (_is_openai_family_main of tools/file_tools.py): a direct
+# OpenAI family (_is_openai_family_main of tools/builtin/files/tool.py): a direct
 # OpenAI provider, or a model gpt-*, o1 to o5 or codex behind another
 # provider; with every other model the tool takes path, old_string and
 # new_string. The scripted model sends only the arguments the schema offers.
@@ -595,6 +595,10 @@ start_stops gateway_refuses_to_start_without_the_plugin "ERROR: the plugin sandb
     --entrypoint sh umask-gateway -c 'rm -rf /opt/hermes/plugins/sandbox-paths && exec /entrypoint.sh memory status'
 start_stops gateway_refuses_to_start_with_the_plugin_not_enabled "ERROR: the plugin sandbox-paths is not enabled" \
     -e 'HERMES_PLUGINS_YAML={"enabled":["subscription-login"]}' umask-gateway memory status
+# a hermes update that renames a function the plugin imports makes its import
+# fail; the start names that error
+start_stops gateway_refuses_to_start_when_the_plugin_does_not_load "ERROR: the plugin sandbox-paths did not load:" \
+    --entrypoint sh umask-gateway -c 'echo "raise ImportError(\"renamed by a hermes update\")" >> /opt/hermes/plugins/sandbox-paths/__init__.py && exec /entrypoint.sh memory status'
 
 # refused <name> <service> <value>: the start stops with the message that
 # names HERMES_UMASK, before sshd or hermes starts

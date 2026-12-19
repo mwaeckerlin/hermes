@@ -9,7 +9,7 @@ hook pre_tool_call:
 
 - write_file and patch of a task on the backend ssh: every path the call names,
   the path argument and, for a V4A patch, each of its headers as hermes reads
-  them (tools.file_tools._collect_v4a_header_paths), is resolved with the
+  them (tools.builtin.files.tool._collect_v4a_header_paths), is resolved with the
   function the tool itself resolves it with before the write over SSH
   (terminal_backends.workspace_paths._resolve_path_for_task): `~` is the home
   the sandbox reported, a relative path starts at the session's directory
@@ -24,6 +24,12 @@ hook pre_tool_call:
   there, as written or after its links on the gateway, is refused. Every other
   path, and every such call while no root holds the home, stays as hermes
   handles it.
+- terminal, read_file, write_file, patch and search_files with an argument
+  device other than "agent", "user" or none: hermes runs such a call on an SSH
+  machine stored in the gateway, for every user of it, after this hook has
+  checked the path against the home in the sandbox, so the call is refused.
+  device "user" is the user's own computer, which he connects in his app; such
+  a call passes unchanged, because its paths are paths of that computer.
 
 A refusal becomes the result of the tool call, named "sandbox-paths:". An error
 while checking refuses the call as well; hermes refuses a check that runs
@@ -50,6 +56,11 @@ FOLDERS_FILE = "/usr/local/share/hermes/agent-state-folders"
 MARKER = "/run/sandbox-paths/active"
 SANDBOX_TOOLS = ("write_file", "patch")
 GATEWAY_TOOLS = {"text_to_speech": "output_path"}
+# the tools whose argument device names where they run (DEVICE_TOOL_NAMES of
+# tools/user_device/descriptor.py), and the values that keep them on the
+# agent's own backend or on the user's own computer
+DEVICE_TOOLS = ("terminal", "read_file", "write_file", "patch", "search_files")
+ALLOWED_DEVICES = (None, "", "agent", "user")
 
 
 class Refused(Exception):
@@ -169,6 +180,12 @@ class Guard:
 
     def check(self, tool_name, args, task_id):
         """The arguments to change, or None; Refused when the call may not run."""
+        device = args.get("device")
+        if tool_name in DEVICE_TOOLS and device not in ALLOWED_DEVICES:
+            raise Refused(f"device {device!r} runs {tool_name} on an SSH machine stored in the gateway, outside "
+                          f"the agent's sandbox and its home {self.home}; use device \"agent\"")
+        if tool_name in DEVICE_TOOLS and device == "user":
+            return None  # the user's own computer, where his consent in the app decides, not this home
         if tool_name in SANDBOX_TOOLS:
             if self.backend(task_id) != "ssh":
                 if self.home_on_gateway:
@@ -201,8 +218,8 @@ class Guard:
 def register(ctx):
     from agent.file_safety import get_safe_write_roots
     from terminal_backends.workspace_paths import _resolve_path_for_task, _terminal_env_type_for_task
-    from tools.file_tools import _collect_v4a_header_paths
-    from tools.patch_parser import patch_shape
+    from tools.builtin.files.tool import _collect_v4a_header_paths
+    from tools.builtin.files.v4a import patch_shape
     from utils.path_safety import has_traversal_component
 
     def shape(args):
